@@ -1103,6 +1103,72 @@ mod tests {
     }
 
     #[test]
+    fn update_device_ssh_block_writes_the_connections_user_and_identity_file() {
+        let dir = std::env::temp_dir().join(format!("regroup-sshblock-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let home = dir.join("home");
+        let git = home.join(CONFIG_DIR).join(GIT_DIR);
+        fs::create_dir_all(&git).unwrap();
+        let ssh_config = home.join(".ssh").join("config");
+        fs::create_dir_all(ssh_config.parent().unwrap()).unwrap();
+        fs::write(&ssh_config, "Host keep\n    HostName 1.1.1.1\n").unwrap();
+
+        // One outgoing connection of the REAL local user on the REAL local
+        // device (update_device_ssh_block resolves both from the machine),
+        // targeting device "laptop".
+        let local = host_name();
+        let user = local_user();
+        use crate::config::connection::{Connection, save_connection};
+        let conn = Connection::new(
+            &user,
+            &local,
+            "bob",
+            "laptop",
+            "ssh-ed25519 AAAA",
+            &format!("/home/{user}/.ssh/id_regroup_{user}@laptop"),
+            "2026-01-01T00:00:00Z",
+        );
+        save_connection(&git, &local, &conn, &user).unwrap();
+
+        let device = Device {
+            name: crate::config::DeviceName::new("laptop".to_string()).unwrap(),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-rsa AAAA"),
+            signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
+            port: 22,
+            port_explicit: false,
+            default_user: None,
+        };
+        assert!(update_device_ssh_block(
+            home.to_str().unwrap(),
+            &ssh_config,
+            "laptop",
+            "10.0.0.2",
+            &device,
+        ));
+        assert_eq!(
+            fs::read_to_string(&ssh_config).unwrap(),
+            format!(
+                "Host keep\n    HostName 1.1.1.1\n\nHost laptop\n    HostName 10.0.0.2\n    User bob\n    IdentityFile /home/{user}/.ssh/id_regroup_{user}@laptop\n    IdentitiesOnly yes\n"
+            )
+        );
+
+        // A second run (e.g. after a beacon IP change) is idempotent.
+        assert!(update_device_ssh_block(
+            home.to_str().unwrap(),
+            &ssh_config,
+            "laptop",
+            "10.0.0.2",
+            &device,
+        ));
+        assert!(fs::read_to_string(&ssh_config)
+            .unwrap()
+            .contains("IdentityFile"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn ssh_config_has_host_matches_exact_blocks() {
         let content = "Host laptop\n  HostName 1.2.3.4\n\nHost a b laptop2\n  User x\n\n# commented\nHostname decoy\n";
         assert!(ssh_config_has_host(content, "laptop"));
