@@ -16,7 +16,10 @@ use ratatui::widgets::{Block, BorderType, Cell, Paragraph, Row, Table, Wrap};
 
 use super::keys::{self, Context};
 use super::logging::{BLINK_MS, KEY_FLASH_MS, PULSE_MS};
-use super::types::{bindings_hint_text, ActivePane, Level, QuestionDef, HELP_BINDINGS};
+use super::types::{
+    bindings_hint_text, ActivePane, DeviceSection, Level, PaneKeyCtx, QuestionDef, UiDevice,
+    HELP_BINDINGS,
+};
 
 /// Hint text for the Idle action bar, built from the pane's key list —
 /// the same list key presses are dispatched through.
@@ -39,9 +42,27 @@ pub fn help_hint_text() -> String {
     bindings_hint_text(HELP_BINDINGS)
 }
 
-/// Minimum terminal width to display device panels side-by-side.
-/// Below this, panels stack vertically.
-pub const MIN_WIDTH_FOR_SIDE_BY_SIDE: u16 = 80;
+/// Height of the Logs strip (borders included) kept visible under a
+/// fullscreen device pane, like the action pane below the main area.
+pub const LOG_STRIP_HEIGHT: u16 = 6;
+
+/// Minimum height of the main area for the Logs strip to appear under a
+/// fullscreen pane; below this the pane keeps the whole area.
+pub const MIN_HEIGHT_FOR_LOG_STRIP: u16 = 12;
+
+/// Split `area` into the pane area and the always-visible Logs strip:
+/// `(pane_area, Some(logs_area))` when the strip fits, `(area, None)`
+/// when the main area is too short.
+pub fn split_log_strip(area: Rect) -> (Rect, Option<Rect>) {
+    if area.height >= MIN_HEIGHT_FOR_LOG_STRIP {
+        let [pane_area, logs_area] =
+            Layout::vertical([Constraint::Fill(1), Constraint::Length(LOG_STRIP_HEIGHT)])
+                .areas(area);
+        (pane_area, Some(logs_area))
+    } else {
+        (area, None)
+    }
+}
 
 /// Wrap `text` to `width` the way the question block's `Paragraph`
 /// (`Wrap { trim: false }`) does, and return `(line_count, last_line_width)`.
@@ -97,22 +118,115 @@ pub(crate) fn count_wrapped_lines(text: &str, width: usize, is_hint: bool) -> us
     wrapped_metrics(text, width, is_hint).0
 }
 
-/// Static look of one device panel: title, border color and the status
-/// shown when the device has no animated message.
-pub struct PanelTheme {
-    pub title: &'static str,
-    pub border: Color,
-    pub idle_status: &'static str,
+/// Divider row between two groups of a pane (a Devices-pane section, a
+/// Users-pane membership group): a non-selectable labeled line in dark
+/// gray, padded to the pane's `columns`.
+fn divider_row(label: &str, columns: usize) -> Row<'static> {
+    let mut cells = vec![Cell::from(format!("── {label} ──"))];
+    cells.resize_with(columns, || Cell::from(""));
+    Row::new(cells).style(Style::new().fg(Color::DarkGray))
 }
 
-impl PanelTheme {
-    pub fn new(title: &'static str, border: Color, idle_status: &'static str) -> Self {
-        Self {
-            title,
-            border,
-            idle_status,
+/// The rows of the Devices pane: one row per device, each section
+/// opening with its divider row (localhost, then added, then
+/// detected). `selected` is an index into `devices`; dividers are
+/// not selectable.
+fn device_rows(
+    devices: &[UiDevice],
+    selected: Option<usize>,
+    flashes: &HashMap<String, RowFlash>,
+    pulses: &HashMap<String, Instant>,
+    base: Color,
+) -> Vec<Row<'static>> {
+    let now = Instant::now();
+    let pulse_duration = Duration::from_millis(PULSE_MS);
+    let mut rows: Vec<Row<'static>> = Vec::new();
+    let mut last_section: Option<DeviceSection> = None;
+    for (i, d) in devices.iter().enumerate() {
+        // Every section opens with its divider row, in the same style:
+        // "── added ──", "── detected ──" — and the localhost divider
+        // carries the super-state of the local device:
+        // "── localhost (added) ──" / "── localhost (not added) ──"
+        // (a section is non-empty here: we are about to render one of
+        // its rows).
+        if last_section != Some(d.section) {
+            let label = if d.section == DeviceSection::Local {
+                format!(
+                    "localhost ({})",
+                    if d.in_shared_config { "added" } else { "not added" }
+                )
+            } else {
+                d.section.label().to_string()
+            };
+            rows.push(divider_row(&label, 4));
         }
+        last_section = Some(d.section);
+        let flash = flashes
+            .get(&d.key)
+            .filter(|f| now.duration_since(f.start) < super::logging::flash_duration(f.level));
+        let pulse = pulses
+            .get(&d.key)
+            .map(|t| now.duration_since(*t))
+            .filter(|e| *e < pulse_duration);
+        let status = if let Some(f) = flash {
+            f.msg.clone()
+        } else if pulse.is_some() {
+            "beacon received".to_string()
+        } else {
+            d.section.idle_status().to_string()
+        };
+        let style = row_style(base, selected == Some(i), flash, pulse, now);
+        rows.push(
+            Row::new([
+                Cell::from(d.name.clone()),
+                Cell::from(d.ip.clone().unwrap_or_else(|| "-".to_string())),
+                Cell::from(d.port.to_string()),
+                Cell::from(status),
+            ])
+            .style(style),
+        );
     }
+    rows
+}
+
+/// The Devices pane: one table where each section opens with its
+/// divider row — localhost, added, detected.
+fn render_devices_pane(
+    frame: &mut Frame,
+    area: Rect,
+    devices: &[UiDevice],
+    selected: Option<usize>,
+    flashes: &HashMap<String, RowFlash>,
+    pulses: &HashMap<String, Instant>,
+    border_style: Style,
+    border_type: BorderType,
+) {
+    let added = devices
+        .iter()
+        .filter(|d| d.section == DeviceSection::Added)
+        .count();
+    let detected = devices
+        .iter()
+        .filter(|d| d.section == DeviceSection::Detected)
+        .count();
+    let rows = device_rows(devices, selected, flashes, pulses, Color::Green);
+    let table = Table::new(
+        rows,
+        [
+            Constraint::Percentage(35),
+            Constraint::Percentage(30),
+            Constraint::Length(5),
+            Constraint::Min(8),
+        ],
+    )
+    .header(Row::new(["Name", "IP", "Port", "Status"]).style(Style::new().bold()))
+    .block(
+        Block::bordered()
+            .title(format!("Devices — {added} added, {detected} detected"))
+            .border_type(border_type)
+            .border_style(border_style),
+    );
+    frame.render_widget(table, area);
 }
 
 /// A device's animated status, shown in the last column of its row.
@@ -141,67 +255,20 @@ pub struct QuestionCtx<'a> {
     pub active_pane: super::types::ActivePane,
     /// Current navigation state (focus + depth), drives the hint line.
     pub navigation: super::types::Navigation,
-    /// Whether the selected user is confirmed (drives Users-pane hints).
-    pub confirmed_user: bool,
+    /// Whether the selected Users row is an external row (an incoming
+    /// connection of the localhost device) — drives the revoke key.
+    pub selected_user_external: bool,
+    /// Section of the selected row in the Devices pane (drives the
+    /// Devices-pane hints: which action keys are offered).
+    pub selected_section: Option<DeviceSection>,
+    /// Whether the local device is in the shared configuration (drives
+    /// the localhost row's add/remove key).
+    pub local_in_config: bool,
+    /// Whether the device selected in the Devices pane has at least one
+    /// user (drives the Right/Enter entry keys into the Users pane).
+    pub has_users: bool,
     /// Last key press, highlighted in the hint line while recent.
     pub key_flash: Option<&'a KeyFlash>,
-}
-
-/// A device panel: one row per device, with the animated per-device
-/// status in the last column. `selected` highlights a row (selection in
-/// the Detected panel, delete mode in the Added panel). A recent beacon
-/// pulses the row: bright background fading back to the base color.
-pub fn render_devices(
-    frame: &mut Frame,
-    area: Rect,
-    theme: PanelTheme,
-    devices: &[super::types::UiDevice],
-    selected: Option<usize>,
-    flashes: &HashMap<String, RowFlash>,
-    pulses: &HashMap<String, Instant>,
-) {
-    let now = Instant::now();
-    let pulse_duration = Duration::from_millis(PULSE_MS);
-    let rows = devices.iter().enumerate().map(|(i, d)| {
-        let flash = flashes
-            .get(&d.key)
-            .filter(|f| now.duration_since(f.start) < super::logging::flash_duration(f.level));
-        let pulse = pulses
-            .get(&d.key)
-            .map(|t| now.duration_since(*t))
-            .filter(|e| *e < pulse_duration);
-        let status = if let Some(f) = flash {
-            f.msg.clone()
-        } else if pulse.is_some() {
-            "beacon received".to_string()
-        } else {
-            theme.idle_status.to_string()
-        };
-        let style = row_style(theme.border, selected == Some(i), flash, pulse, now);
-        Row::new([
-            Cell::from(d.name.clone()),
-            Cell::from(d.ip.clone().unwrap_or_else(|| "-".to_string())),
-            Cell::from(d.port.to_string()),
-            Cell::from(status),
-        ])
-        .style(style)
-    });
-    let table = Table::new(
-        rows,
-        [
-            Constraint::Percentage(35),
-            Constraint::Percentage(30),
-            Constraint::Length(5),
-            Constraint::Min(8),
-        ],
-    )
-    .header(Row::new(["Name", "IP", "Port", "Status"]).style(Style::new().bold()))
-    .block(
-        Block::bordered()
-            .title(format!("{} — {}", theme.title, devices.len()))
-            .border_style(Style::new().fg(theme.border)),
-    );
-    frame.render_widget(table, area);
 }
 
 /// Style of a device row: the panel's base color, overridden by the
@@ -331,20 +398,46 @@ pub fn hint_spans(text: &str, key_flash: Option<&KeyFlash>) -> Line<'static> {
     Line::from(spans)
 }
 
-/// Logs pane: bottom-anchored log, shifted up by `scroll` lines.
-pub fn render_log(frame: &mut Frame, area: Rect, log: &[String], scroll: u16) {
-    let visible = area.height.saturating_sub(2) as usize;
+/// Lines to show in a log pane of `visible` content rows: the tail of
+/// `log`, shifted up by `scroll` lines. When the remaining lines are
+/// fewer than the pane, blank lines are prepended so the log is
+/// bottom-anchored and the newest line always sits on the pane's
+/// last row.
+pub(crate) fn log_lines(log: &[String], visible: usize, scroll: u16) -> Vec<Line<'static>> {
     let skip = log
         .len()
         .saturating_sub(visible + scroll as usize)
         .min(log.len());
-    let lines: Vec<Line> = log
-        .iter()
-        .map(|msg| Line::styled(msg.clone(), log_style(msg)))
-        .collect();
-    let paragraph = Paragraph::new(Text::from(lines))
-        .block(Block::bordered().title("Logs"))
-        .scroll((skip as u16, 0));
+    let shown = (log.len() - skip).min(visible);
+    let pad = visible - shown;
+    let mut lines = Vec::with_capacity(visible);
+    lines.extend(std::iter::repeat_n(Line::default(), pad));
+    lines.extend(
+        log.iter()
+            .skip(skip)
+            .take(shown)
+            .map(|msg| Line::styled(msg.clone(), log_style(msg))),
+    );
+    lines
+}
+
+/// Logs pane: the tail of the log, bottom-anchored, shifted up by
+/// `scroll` lines; see [`log_lines`].
+pub fn render_log(
+    frame: &mut Frame,
+    area: Rect,
+    log: &[String],
+    scroll: u16,
+    border_style: Style,
+    border_type: BorderType,
+) {
+    let visible = area.height.saturating_sub(2) as usize;
+    let paragraph = Paragraph::new(Text::from(log_lines(log, visible, scroll))).block(
+        Block::bordered()
+            .title("Logs")
+            .border_style(border_style)
+            .border_type(border_type),
+    );
     frame.render_widget(paragraph, area);
 }
 
@@ -386,9 +479,15 @@ pub fn log_style(msg: &str) -> Style {
     }
 }
 
-/// Users sub-panel of the Added pane: the users of the selected device,
-/// one row per user with the status column (temporary / confirmed / SSH key
-/// installed). Highlighted border when the panel is the active one.
+/// Users sub-panel of the Devices pane: the users of the selected device
+/// (local or added), grouped with divider rows: the device's default user
+/// first under `── default ──` (at most one per device), then the pinned
+/// row on the localhost device (`── current user (added) ──` /
+/// `── current user (not added) ──`), then `── added ──` (users in the
+/// shared configuration), then `── not added ──`. Each user row keeps the
+/// sub-status column (temporary / confirmed / SSH key installed).
+/// `selected` is an index into `users`; dividers are not selectable.
+/// Highlighted border when the panel is the active one.
 pub fn render_users_panel(
     frame: &mut Frame,
     area: Rect,
@@ -399,17 +498,63 @@ pub fn render_users_panel(
     use super::types::UserStatus;
     let border = if active { Color::Magenta } else { Color::DarkGray };
     let border_type = if active { BorderType::Double } else { BorderType::Plain };
-    let rows = users.iter().enumerate().map(|(i, u)| {
+    // The super-state of each user, in display order: the default user
+    // first, then the pinned row, then added, then not added (users_view
+    // returns them in this order).
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum Group {
+        Default,
+        Pinned,
+        Added,
+        NotAdded,
+        External,
+    }
+    let group_of = |u: &super::types::UiUser| {
+        if u.incoming.is_some() {
+            Group::External
+        } else if u.is_default {
+            Group::Default
+        } else if u.pinned {
+            Group::Pinned
+        } else if u.added {
+            Group::Added
+        } else {
+            Group::NotAdded
+        }
+    };
+    let mut rows: Vec<Row<'static>> = Vec::new();
+    let mut last_group: Option<Group> = None;
+    for (i, u) in users.iter().enumerate() {
+        let group = group_of(u);
+        if last_group != Some(group) {
+            let label = match group {
+                Group::Default => "default".to_string(),
+                Group::Pinned => format!(
+                    "current user ({})",
+                    if u.added { "added" } else { "not added" }
+                ),
+                Group::Added => "added".to_string(),
+                Group::NotAdded => "not added".to_string(),
+                // Incoming connections of this device (localhost only),
+                // targeting the current user — see users_view.
+                Group::External => "external".to_string(),
+            };
+            rows.push(divider_row(&label, 2));
+        }
+        last_group = Some(group);
         let mut style = match u.status {
             UserStatus::Temporary => Style::new().fg(Color::Yellow),
             UserStatus::Confirmed => Style::new().fg(Color::Green),
             UserStatus::KeyInstalled => Style::new().fg(Color::Cyan),
+            UserStatus::IncomingKey => Style::new().fg(Color::Magenta),
         };
         if selected == Some(i) {
             style = Style::new().add_modifier(Modifier::REVERSED);
         }
-        Row::new([Cell::from(u.name.clone()), Cell::from(u.status_label())]).style(style)
-    });
+        rows.push(
+            Row::new([Cell::from(u.name.clone()), Cell::from(u.status_label())]).style(style),
+        );
+    }
     let table = Table::new(
         rows,
         [Constraint::Percentage(45), Constraint::Percentage(55)],
@@ -425,20 +570,20 @@ pub fn render_users_panel(
 }
 
 /// Render panes based on the active pane.
-/// When a pane is active, it takes the full screen (full-screen mode).
-/// When several panels are visible at once (the Added pane and its Users
-/// sub-panel), the active one is marked with a double border; a lone
-/// full-screen panel keeps plain borders.
-/// When in MainMenu, show all three panes side-by-side or stacked.
+/// When a pane is active, it fills the area it is given (full-screen
+/// mode; the caller keeps the Logs strip visible below it).
+/// When several panels are visible at once (the Devices pane and its
+/// Users sub-panel), the active one is marked with a double border; a
+/// lone full-screen panel keeps plain borders.
+/// When in MainMenu, the dashboard shows the Devices pane on top (full
+/// width) and the Logs pane below.
 pub fn render_all_panes(
     frame: &mut Frame,
     area: Rect,
     active_pane: ActivePane,
     navigation_focus: super::types::NavFocus,
-    detected: &[super::types::UiDevice],
-    detected_selected: Option<usize>,
-    added: &[super::types::UiDevice],
-    added_selected: Option<usize>,
+    devices: &[UiDevice],
+    devices_selected: Option<usize>,
     log: &[String],
     log_scroll: u16,
     flashes: &HashMap<String, RowFlash>,
@@ -449,69 +594,12 @@ pub fn render_all_panes(
     let width = area.width;
     let height = area.height;
 
-    // Minimum width for side-by-side top panes
-    let min_width_for_side_by_side = 80;
-
     // If a specific pane is active (not MainMenu), show only that pane full-screen
     match active_pane {
-        ActivePane::Detected(_) => {
-            // Full-screen Detected pane
-            let detected_theme = PanelTheme::new("Detected", Color::Yellow, "detected");
-            let detected_border_style = Style::new().fg(Color::Yellow);
-            
-            let detected_rows = detected.iter().enumerate().map(|(i, d)| {
-                let now = Instant::now();
-                let pulse_duration = Duration::from_millis(PULSE_MS);
-                let flash = flashes
-                    .get(&d.key)
-                    .filter(|f| now.duration_since(f.start) < super::logging::flash_duration(f.level));
-                let pulse = pulses
-                    .get(&d.key)
-                    .map(|t| now.duration_since(*t))
-                    .filter(|e| *e < pulse_duration);
-                let status = if let Some(f) = flash {
-                    f.msg.clone()
-                } else if pulse.is_some() {
-                    "beacon received".to_string()
-                } else {
-                    detected_theme.idle_status.to_string()
-                };
-                let style = row_style(
-                    detected_theme.border,
-                    detected_selected == Some(i),
-                    flash,
-                    pulse,
-                    now,
-                );
-                Row::new([
-                    Cell::from(d.name.clone()),
-                    Cell::from(d.ip.clone().unwrap_or_else(|| "-".to_string())),
-                    Cell::from(d.port.to_string()),
-                    Cell::from(status),
-                ])
-                .style(style)
-            });
-            let detected_table = Table::new(
-                detected_rows,
-                [
-                    Constraint::Percentage(35),
-                    Constraint::Percentage(30),
-                    Constraint::Length(5),
-                    Constraint::Min(8),
-                ],
-            )
-            .header(Row::new(["Name", "IP", "Port", "Status"]).style(Style::new().bold()))
-            .block(
-                Block::bordered()
-                    .title(format!("Detected — {}", detected.len()))
-                    .border_type(BorderType::Plain)
-                    .border_style(detected_border_style),
-            );
-            frame.render_widget(detected_table, area);
-        }
-        ActivePane::Added(_) | ActivePane::Users(_) => {
-            // Full-screen devices pane with the Users sub-panel on the
-            // right: the users of the device selected in the Added panel.
+        ActivePane::Devices(_) | ActivePane::Users(_) => {
+            // Full-screen Devices pane with the Users sub-panel on the
+            // right: the users of the device selected in the pane (local
+            // or added).
             let devices_width = (width * 3) / 5;
             let [devices_area, users_area] = Layout::horizontal([
                 Constraint::Length(devices_width),
@@ -519,69 +607,29 @@ pub fn render_all_panes(
             ])
             .areas(area);
 
-            let added_theme = PanelTheme::new("Added", Color::Green, "known");
             // A deactivated panel (another panel is active) gets gray
             // borders; the active one keeps its theme color.
-            let added_active = matches!(active_pane, ActivePane::Added(_));
-            let added_border_style = if added_active {
+            let devices_active = matches!(active_pane, ActivePane::Devices(_));
+            let devices_border_style = if devices_active {
                 Style::new().fg(Color::Green)
             } else {
                 Style::new().fg(Color::DarkGray)
             };
-            
-            let added_rows = added.iter().enumerate().map(|(i, d)| {
-                let now = Instant::now();
-                let pulse_duration = Duration::from_millis(PULSE_MS);
-                let flash = flashes
-                    .get(&d.key)
-                    .filter(|f| now.duration_since(f.start) < super::logging::flash_duration(f.level));
-                let pulse = pulses
-                    .get(&d.key)
-                    .map(|t| now.duration_since(*t))
-                    .filter(|e| *e < pulse_duration);
-                let status = if let Some(f) = flash {
-                    f.msg.clone()
-                } else if pulse.is_some() {
-                    "beacon received".to_string()
-                } else {
-                    added_theme.idle_status.to_string()
-                };
-                let style = row_style(
-                    added_theme.border,
-                    added_selected == Some(i),
-                    flash,
-                    pulse,
-                    now,
-                );
-                Row::new([
-                    Cell::from(d.name.clone()),
-                    Cell::from(d.ip.clone().unwrap_or_else(|| "-".to_string())),
-                    Cell::from(d.port.to_string()),
-                    Cell::from(status),
-                ])
-                .style(style)
-            });
-            let added_table = Table::new(
-                added_rows,
-                [
-                    Constraint::Percentage(35),
-                    Constraint::Percentage(30),
-                    Constraint::Length(5),
-                    Constraint::Min(8),
-                ],
-            )
-            .header(Row::new(["Name", "IP", "Port", "Status"]).style(Style::new().bold()))
-            .block(
-                Block::bordered()
-                    .title(format!("Added — {}", added.len()))
-                    .border_type(if added_active {
-                        BorderType::Double
-                    } else {
-                        BorderType::Plain
-                    })
-                    .border_style(added_border_style),
+            let devices_border_type = if devices_active {
+                BorderType::Double
+            } else {
+                BorderType::Plain
+            };
+            render_devices_pane(
+                frame,
+                devices_area,
+                devices,
+                devices_selected,
+                flashes,
+                pulses,
+                devices_border_style,
+                devices_border_type,
             );
-            frame.render_widget(added_table, devices_area);
 
             render_users_panel(
                 frame,
@@ -593,10 +641,9 @@ pub fn render_all_panes(
         }
         ActivePane::Logs(_) => {
             // Full-screen Logs pane
-            let logs_title = "Logs";
             let logs_border_style = Style::new().fg(Color::Cyan);
             let logs_block = Block::bordered()
-                .title(logs_title)
+                .title("Logs")
                 .border_type(BorderType::Plain)
                 .border_style(logs_border_style);
 
@@ -615,366 +662,33 @@ pub fn render_all_panes(
             frame.render_widget(logs_paragraph, area);
         }
         ActivePane::MainMenu(_) => {
-            // Show all three panes when in MainMenu
-            // Highlight the panel that has focus
-            let detected_selected_focus = matches!(navigation_focus, super::types::NavFocus::Detected);
-            let added_selected_focus = matches!(navigation_focus, super::types::NavFocus::Added);
-            let logs_selected_focus = matches!(navigation_focus, super::types::NavFocus::Logs);
-            
-            if width >= min_width_for_side_by_side {
-                // Layout: Detected | Added (top row), Logs (bottom row)
-                let top_height = height / 2;
-                let logs_height = height - top_height;
-
-                let [top_area, logs_area] = Layout::vertical([
-                    Constraint::Length(top_height),
-                    Constraint::Length(logs_height),
-                ])
-                .areas(area);
-
-                // Split top area into Detected (left) and Added (right)
-                let detected_width = width / 2;
-                let added_width = width - detected_width;
-
-                let [detected_area, added_area] = Layout::horizontal([
-                    Constraint::Length(detected_width),
-                    Constraint::Length(added_width),
-                ])
-                .areas(top_area);
-
-                // Render Detected pane
-                let detected_theme = PanelTheme::new("Detected", Color::Yellow, "detected");
-                let detected_border_style = if detected_selected_focus {
-                    Style::new().fg(Color::Yellow).bold()
-                } else {
-                    Style::new().fg(Color::Yellow)
-                };
-                let detected_border_type = if detected_selected_focus {
-                    BorderType::Double
-                } else {
-                    BorderType::Plain
-                };
-
-                let detected_rows = detected.iter().enumerate().map(|(i, d)| {
-                    let now = Instant::now();
-                    let pulse_duration = Duration::from_millis(PULSE_MS);
-                    let flash = flashes
-                        .get(&d.key)
-                        .filter(|f| now.duration_since(f.start) < super::logging::flash_duration(f.level));
-                    let pulse = pulses
-                        .get(&d.key)
-                        .map(|t| now.duration_since(*t))
-                        .filter(|e| *e < pulse_duration);
-                    let status = if let Some(f) = flash {
-                        f.msg.clone()
-                    } else if pulse.is_some() {
-                        "beacon received".to_string()
-                    } else {
-                        detected_theme.idle_status.to_string()
-                    };
-                    let style = row_style(
-                        detected_theme.border,
-                        detected_selected == Some(i),
-                        flash,
-                        pulse,
-                        now,
-                    );
-                    Row::new([
-                        Cell::from(d.name.clone()),
-                        Cell::from(d.ip.clone().unwrap_or_else(|| "-".to_string())),
-                        Cell::from(d.port.to_string()),
-                        Cell::from(status),
-                    ])
-                    .style(style)
-                });
-                let detected_table = Table::new(
-                    detected_rows,
-                    [
-                        Constraint::Percentage(35),
-                        Constraint::Percentage(30),
-                        Constraint::Length(5),
-                        Constraint::Min(8),
-                    ],
-                )
-                .header(Row::new(["Name", "IP", "Port", "Status"]).style(Style::new().bold()))
-                .block(
-                    Block::bordered()
-                        .title(format!("{} — {}", detected_theme.title, detected.len()))
-                        .border_type(detected_border_type)
-                        .border_style(detected_border_style),
-                );
-                frame.render_widget(detected_table, detected_area);
-
-                // Render Added pane
-                let added_theme = PanelTheme::new("Added", Color::Green, "known");
-                let added_border_style = if added_selected_focus {
-                    Style::new().fg(Color::Green).bold()
-                } else {
-                    Style::new().fg(Color::Green)
-                };
-                let added_border_type = if added_selected_focus {
-                    BorderType::Double
-                } else {
-                    BorderType::Plain
-                };
-
-                let added_rows = added.iter().enumerate().map(|(i, d)| {
-                    let now = Instant::now();
-                    let pulse_duration = Duration::from_millis(PULSE_MS);
-                    let flash = flashes
-                        .get(&d.key)
-                        .filter(|f| now.duration_since(f.start) < super::logging::flash_duration(f.level));
-                    let pulse = pulses
-                        .get(&d.key)
-                        .map(|t| now.duration_since(*t))
-                        .filter(|e| *e < pulse_duration);
-                    let status = if let Some(f) = flash {
-                        f.msg.clone()
-                    } else if pulse.is_some() {
-                        "beacon received".to_string()
-                    } else {
-                        added_theme.idle_status.to_string()
-                    };
-                    let style = row_style(
-                        added_theme.border,
-                        added_selected == Some(i),
-                        flash,
-                        pulse,
-                        now,
-                    );
-                    Row::new([
-                        Cell::from(d.name.clone()),
-                        Cell::from(d.ip.clone().unwrap_or_else(|| "-".to_string())),
-                        Cell::from(d.port.to_string()),
-                        Cell::from(status),
-                    ])
-                    .style(style)
-                });
-                let added_table = Table::new(
-                    added_rows,
-                    [
-                        Constraint::Percentage(35),
-                        Constraint::Percentage(30),
-                        Constraint::Length(5),
-                        Constraint::Min(8),
-                    ],
-                )
-                .header(Row::new(["Name", "IP", "Port", "Status"]).style(Style::new().bold()))
-                .block(
-                    Block::bordered()
-                        .title(format!("{} — {}", added_theme.title, added.len()))
-                        .border_type(added_border_type)
-                        .border_style(added_border_style),
-                );
-                frame.render_widget(added_table, added_area);
-
-                // Render Logs pane
-                let logs_title = "Logs";
-                let logs_border_type = if logs_selected_focus {
-                    BorderType::Double
-                } else {
-                    BorderType::Plain
-                };
-                let logs_border_style = if logs_selected_focus {
-                    Style::new().fg(Color::Cyan).bold()
-                } else {
-                    Style::new().fg(Color::Cyan)
-                };
-                let logs_block = Block::bordered()
-                    .title(logs_title)
-                    .border_type(logs_border_type)
-                    .border_style(logs_border_style);
-
-                let visible = logs_area.height.saturating_sub(2) as usize;
-                let skip = log
-                    .len()
-                    .saturating_sub(visible + log_scroll as usize)
-                    .min(log.len());
-                let lines: Vec<Line> = log
-                    .iter()
-                    .map(|msg| Line::styled(msg.clone(), log_style(msg)))
-                    .collect();
-                let logs_paragraph = Paragraph::new(Text::from(lines))
-                    .block(logs_block)
-                    .scroll((skip as u16, 0));
-                frame.render_widget(logs_paragraph, logs_area);
+            // Overview: the Devices pane fills the whole area (the Logs
+            // strip below it is drawn by the caller). The focused panel
+            // gets a double, bold border.
+            let devices_focus = matches!(navigation_focus, super::types::NavFocus::Devices);
+            let devices_border_style = if devices_focus {
+                Style::new().fg(Color::Green).bold()
             } else {
-                // Stacked layout for narrow terminals: Detected, Added, Logs
-                let detected_height = height / 3;
-                let added_height = height / 3;
-                let logs_height = height - detected_height - added_height;
-
-                let [detected_area, middle_area] =
-                    Layout::vertical([Constraint::Length(detected_height), Constraint::Fill(1)])
-                        .areas(area);
-
-                let [added_area, logs_area] = Layout::vertical([
-                    Constraint::Length(added_height),
-                    Constraint::Length(logs_height),
-                ])
-                .areas(middle_area);
-
-                // Render Detected pane
-                let detected_theme = PanelTheme::new("Detected", Color::Yellow, "detected");
-                let detected_border_style = if detected_selected_focus {
-                    Style::new().fg(Color::Yellow).bold()
-                } else {
-                    Style::new().fg(Color::Yellow)
-                };
-                let detected_border_type = if detected_selected_focus {
-                    BorderType::Double
-                } else {
-                    BorderType::Plain
-                };
-
-                let detected_rows = detected.iter().enumerate().map(|(i, d)| {
-                    let now = Instant::now();
-                    let pulse_duration = Duration::from_millis(PULSE_MS);
-                    let flash = flashes
-                        .get(&d.key)
-                        .filter(|f| now.duration_since(f.start) < super::logging::flash_duration(f.level));
-                    let pulse = pulses
-                        .get(&d.key)
-                        .map(|t| now.duration_since(*t))
-                        .filter(|e| *e < pulse_duration);
-                    let status = if let Some(f) = flash {
-                        f.msg.clone()
-                    } else if pulse.is_some() {
-                        "beacon received".to_string()
-                    } else {
-                        detected_theme.idle_status.to_string()
-                    };
-                    let style = row_style(
-                        detected_theme.border,
-                        detected_selected == Some(i),
-                        flash,
-                        pulse,
-                        now,
-                    );
-                    Row::new([
-                        Cell::from(d.name.clone()),
-                        Cell::from(d.ip.clone().unwrap_or_else(|| "-".to_string())),
-                        Cell::from(d.port.to_string()),
-                        Cell::from(status),
-                    ])
-                    .style(style)
-                });
-                let detected_table = Table::new(
-                    detected_rows,
-                    [
-                        Constraint::Percentage(35),
-                        Constraint::Percentage(30),
-                        Constraint::Length(5),
-                        Constraint::Min(8),
-                    ],
-                )
-                .header(Row::new(["Name", "IP", "Port", "Status"]).style(Style::new().bold()))
-                .block(
-                    Block::bordered()
-                        .title(format!("{} — {}", detected_theme.title, detected.len()))
-                        .border_type(detected_border_type)
-                        .border_style(detected_border_style),
-                );
-                frame.render_widget(detected_table, detected_area);
-
-                // Render Added pane
-                let added_theme = PanelTheme::new("Added", Color::Green, "known");
-                let added_border_style = if added_selected_focus {
-                    Style::new().fg(Color::Green).bold()
-                } else {
-                    Style::new().fg(Color::Green)
-                };
-                let added_border_type = if added_selected_focus {
-                    BorderType::Double
-                } else {
-                    BorderType::Plain
-                };
-
-                let added_rows = added.iter().enumerate().map(|(i, d)| {
-                    let now = Instant::now();
-                    let pulse_duration = Duration::from_millis(PULSE_MS);
-                    let flash = flashes
-                        .get(&d.key)
-                        .filter(|f| now.duration_since(f.start) < super::logging::flash_duration(f.level));
-                    let pulse = pulses
-                        .get(&d.key)
-                        .map(|t| now.duration_since(*t))
-                        .filter(|e| *e < pulse_duration);
-                    let status = if let Some(f) = flash {
-                        f.msg.clone()
-                    } else if pulse.is_some() {
-                        "beacon received".to_string()
-                    } else {
-                        added_theme.idle_status.to_string()
-                    };
-                    let style = row_style(
-                        added_theme.border,
-                        added_selected == Some(i),
-                        flash,
-                        pulse,
-                        now,
-                    );
-                    Row::new([
-                        Cell::from(d.name.clone()),
-                        Cell::from(d.ip.clone().unwrap_or_else(|| "-".to_string())),
-                        Cell::from(d.port.to_string()),
-                        Cell::from(status),
-                    ])
-                    .style(style)
-                });
-                let added_table = Table::new(
-                    added_rows,
-                    [
-                        Constraint::Percentage(35),
-                        Constraint::Percentage(30),
-                        Constraint::Length(5),
-                        Constraint::Min(8),
-                    ],
-                )
-                .header(Row::new(["Name", "IP", "Port", "Status"]).style(Style::new().bold()))
-                .block(
-                    Block::bordered()
-                        .title(format!("{} — {}", added_theme.title, added.len()))
-                        .border_type(added_border_type)
-                        .border_style(added_border_style),
-                );
-                frame.render_widget(added_table, added_area);
-
-                // Render Logs pane
-                let logs_title = "Logs";
-                let logs_border_type = if logs_selected_focus {
-                    BorderType::Double
-                } else {
-                    BorderType::Plain
-                };
-                let logs_border_style = if logs_selected_focus {
-                    Style::new().fg(Color::Cyan).bold()
-                } else {
-                    Style::new().fg(Color::Cyan)
-                };
-                let logs_block = Block::bordered()
-                    .title(logs_title)
-                    .border_type(logs_border_type)
-                    .border_style(logs_border_style);
-
-                let visible = logs_area.height.saturating_sub(2) as usize;
-                let skip = log
-                    .len()
-                    .saturating_sub(visible + log_scroll as usize)
-                    .min(log.len());
-                let lines: Vec<Line> = log
-                    .iter()
-                    .map(|msg| Line::styled(msg.clone(), log_style(msg)))
-                    .collect();
-                let logs_paragraph = Paragraph::new(Text::from(lines))
-                    .block(logs_block)
-                    .scroll((skip as u16, 0));
-                frame.render_widget(logs_paragraph, logs_area);
-            }
+                Style::new().fg(Color::Green)
+            };
+            let devices_border_type = if devices_focus {
+                BorderType::Double
+            } else {
+                BorderType::Plain
+            };
+            render_devices_pane(
+                frame,
+                area,
+                devices,
+                devices_selected,
+                flashes,
+                pulses,
+                devices_border_style,
+                devices_border_type,
+            );
         }
     }
 }
-
 /// Question block, always the bottom block of the screen. Returns the text
 /// cursor position when the user is typing a name. While the help panel is
 /// shown (`help`), the block describes the help panel instead.
@@ -1002,7 +716,12 @@ pub fn render_question(
                 let hint = idle_hint_text(Context::Pane {
                     focus: ctx.navigation.focus,
                     depth: ctx.navigation.depth,
-                    confirmed_user: ctx.confirmed_user,
+                    keys_ctx: PaneKeyCtx {
+                        selected_section: ctx.selected_section,
+                        local_in_config: ctx.local_in_config,
+                        user_external: ctx.selected_user_external,
+                        has_users: ctx.has_users,
+                    },
                 });
                 (
                     def.title,
@@ -1011,10 +730,16 @@ pub fn render_question(
                     hint_spans(&hint, ctx.key_flash),
                 )
             }
-            super::types::Question::AddDevice(def, name, ip) => (
+            super::types::Question::AddDevice(def, name, ip, fingerprint) => (
                 def.title,
                 Color::Yellow,
-                format!("Add {name} ({ip}) to config?"),
+                format!("Add {name} ({ip}) to config? SSH key fingerprint: {fingerprint} — confirm to trust this key"),
+                hint_spans(&modal_hint_text(def), ctx.key_flash),
+            ),
+            super::types::Question::ConfirmDeviceKey(def, name, ip, fingerprint) => (
+                def.title,
+                Color::Yellow,
+                format!("Trust {name} ({ip})? SSH key fingerprint: {fingerprint} — confirm to add the device"),
                 hint_spans(&modal_hint_text(def), ctx.key_flash),
             ),
             super::types::Question::TrustKey(def, name) => (
@@ -1038,10 +763,16 @@ pub fn render_question(
                 def.title,
                 Color::Cyan,
                 format!(
-                    "Temporary user on {device} (kept in tmp/) — {}",
+                    "Add user on {device} (kept in tmp/ until a sync or a key install confirms it) — {}",
                     bindings_hint_text(def.bindings)
                 ),
                 Line::from(format!("> {}", ctx.input)),
+            ),
+            super::types::Question::InstallKey(def, device, user) => (
+                def.title,
+                Color::Yellow,
+                format!("Install an SSH key to {user}@{device}? (the device is synced either way)"),
+                hint_spans(&modal_hint_text(def), ctx.key_flash),
             ),
             super::types::Question::Delete(def, name) => (
                 def.title,
@@ -1126,7 +857,10 @@ mod tests {
                 focus: NavFocus::Center,
                 depth: None,
             },
-            confirmed_user: false,
+            selected_user_external: false,
+            selected_section: None,
+            local_in_config: false,
+            has_users: false,
             key_flash: None,
         }
     }
@@ -1174,5 +908,380 @@ mod tests {
             pos,
             Position::new(area.x + 1 + 2 + 3, area.y + 1 + question_lines as u16)
         );
+    }
+
+    #[test]
+    fn log_strip_sits_at_the_bottom_of_the_main_area() {
+        let area = Rect::new(0, 0, 80, 30);
+        let (pane_area, logs_area) = split_log_strip(area);
+        let logs_area = logs_area.expect("strip should show at height 30");
+        assert_eq!(logs_area.height, LOG_STRIP_HEIGHT);
+        assert_eq!(pane_area.height, area.height - LOG_STRIP_HEIGHT);
+        assert_eq!(logs_area.y, pane_area.y + pane_area.height);
+        assert_eq!(logs_area.width, area.width);
+    }
+
+    #[test]
+    fn log_strip_is_dropped_when_the_main_area_is_too_short() {
+        let area = Rect::new(0, 0, 80, MIN_HEIGHT_FOR_LOG_STRIP - 1);
+        let (pane_area, logs_area) = split_log_strip(area);
+        assert!(logs_area.is_none());
+        assert_eq!(pane_area, area);
+    }
+
+    #[test]
+    fn fullscreen_pane_and_log_strip_render_side_by_side_without_overlap() {
+        let area = Rect::new(0, 0, 80, 24);
+        let (pane_area, logs_area) = split_log_strip(area);
+        let logs_area = logs_area.unwrap();
+        let log = vec!["hello".to_string(), "SECURITY something".to_string()];
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|frame| {
+                render_all_panes(
+                    frame,
+                    pane_area,
+                    ActivePane::devices(),
+                    NavFocus::Devices,
+                    &[],
+                    None,
+                    &log,
+                    0,
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &[],
+                    None,
+                );
+                render_log(frame, logs_area, &log, 0, Style::new().fg(Color::Cyan), BorderType::Plain);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        // The pane's bottom border sits right above the strip's top border.
+        // The Devices pane is active here (the Users panel is visible next
+        // to it), so it is drawn with a double border.
+        assert_eq!(buf.cell((0, pane_area.bottom() - 1)).unwrap().symbol(), "╚");
+        assert_eq!(buf.cell((0, logs_area.y)).unwrap().symbol(), "┌");
+        // The strip is titled "Logs".
+        assert_eq!(buf.cell((1, logs_area.y)).unwrap().symbol(), "L");
+        // A log line is visible inside the strip.
+        assert!(
+            buf.content()
+                .iter()
+                .any(|c| c.symbol() == "S" && c.fg == Color::Red),
+            "the SECURITY log line should be rendered in red"
+        );
+    }
+
+    fn line_text(l: &Line) -> String {
+        l.spans.iter().map(|s| s.content.as_ref()).collect()
+    }
+
+    fn log_of(n: usize) -> Vec<String> {
+        (0..n).map(|i| format!("line{i}")).collect()
+    }
+
+    #[test]
+    fn log_lines_shows_the_tail_when_the_log_is_longer_than_the_pane() {
+        let texts: Vec<String> = log_lines(&log_of(10), 4, 0).iter().map(line_text).collect();
+        assert_eq!(texts, ["line6", "line7", "line8", "line9"]);
+    }
+
+    #[test]
+    fn log_lines_is_bottom_anchored_when_the_log_is_shorter_than_the_pane() {
+        let texts: Vec<String> = log_lines(&log_of(2), 4, 0).iter().map(line_text).collect();
+        // Blank-padded at the top so the newest line is on the last row.
+        assert_eq!(texts, ["", "", "line0", "line1"]);
+    }
+
+    #[test]
+    fn log_lines_scroll_shifts_the_window_up_from_the_tail() {
+        let texts: Vec<String> = log_lines(&log_of(10), 4, 2).iter().map(line_text).collect();
+        assert_eq!(texts, ["line4", "line5", "line6", "line7"]);
+    }
+
+    #[test]
+    fn rendered_log_pane_puts_the_newest_line_on_the_last_content_row() {
+        let backend = TestBackend::new(40, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_log(f, f.area(), &log_of(10), 0, Style::new().fg(Color::Cyan), BorderType::Plain))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row_text = |y: u16| -> String {
+            (1..10u16)
+                .map(|x| buf.cell((x, y)).unwrap().symbol())
+                .collect()
+        };
+        // 6-row pane: border rows 0 and 5, content rows 1-4.
+        assert!(row_text(1).starts_with("line6"), "row1: {}", row_text(1));
+        assert!(row_text(4).starts_with("line9"), "row4: {}", row_text(4));
+    }
+
+    #[test]
+    fn rendered_log_pane_is_bottom_anchored_when_the_log_is_short() {
+        let backend = TestBackend::new(40, 6);
+        let mut terminal = Terminal::new(backend).unwrap();
+        terminal
+            .draw(|f| render_log(f, f.area(), &log_of(1), 0, Style::new().fg(Color::Cyan), BorderType::Plain))
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let row_text = |y: u16| -> String {
+            (1..8u16)
+                .map(|x| buf.cell((x, y)).unwrap().symbol())
+                .collect()
+        };
+        assert!(row_text(1).trim().is_empty(), "row1: {}", row_text(1));
+        assert!(row_text(4).starts_with("line0"), "row4: {}", row_text(4));
+    }
+
+    fn ui_device(key: &str, name: &str, section: crate::ui::types::DeviceSection) -> UiDevice {
+        ui_device_shared(key, name, section, true)
+    }
+
+    fn ui_device_shared(
+        key: &str,
+        name: &str,
+        section: crate::ui::types::DeviceSection,
+        in_shared_config: bool,
+    ) -> UiDevice {
+        UiDevice {
+            key: key.to_string(),
+            name: name.to_string(),
+            ip: Some("10.0.0.1".to_string()),
+            port: 22,
+            section,
+            in_shared_config,
+        }
+    }
+
+    /// The Devices pane is one list with a divider row per section, in
+    /// the same style: "── localhost ──" + the local device row, then
+    /// "── added ──" + the added devices, then "── detected ──" + the
+    /// detected devices. The selection index addresses the device rows,
+    /// not the dividers.
+    #[test]
+    fn devices_pane_renders_local_added_detected_with_dividers_in_order() {
+        use crate::ui::types::DeviceSection;
+        let backend = TestBackend::new(80, 24);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let devices = vec![
+            ui_device("k-local", "myhost", DeviceSection::Local),
+            ui_device("k-a", "alpha", DeviceSection::Added),
+            ui_device("k-b", "beta", DeviceSection::Added),
+            ui_device("k-d", "gamma", DeviceSection::Detected),
+        ];
+        terminal
+            .draw(|frame| {
+                render_all_panes(
+                    frame,
+                    frame.area(),
+                    ActivePane::main_menu(),
+                    NavFocus::Center,
+                    &devices,
+                    Some(2), // "beta"
+                    &[],
+                    0,
+                    &HashMap::new(),
+                    &HashMap::new(),
+                    &[],
+                    None,
+                );
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let lines: Vec<String> = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' '))
+                    .collect()
+            })
+            .collect();
+        let pos = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} not rendered"))
+        };
+        let p_local_div = pos("── localhost (added) ──");
+        let p_local = pos("myhost");
+        let p_added_div = pos("── added ──");
+        let p_alpha = pos("alpha");
+        let p_beta = pos("beta");
+        let p_det_div = pos("── detected ──");
+        let p_gamma = pos("gamma");
+        assert!(
+            p_local_div < p_local
+                && p_local < p_added_div
+                && p_added_div < p_alpha
+                && p_alpha < p_beta
+                && p_beta < p_det_div
+                && p_det_div < p_gamma,
+            "rows out of order: localhost_div={p_local_div} local={p_local} added_div={p_added_div} alpha={p_alpha} beta={p_beta} det_div={p_det_div} gamma={p_gamma}"
+        );
+        assert!(lines.iter().any(|l| l.contains("Devices — 2 added, 1 detected")));
+        // The selection index 2 addresses "beta" (dividers are not rows):
+        // its row is rendered reversed.
+        let beta_row = (0..buf.area.width).any(|x| {
+            buf[(x, p_beta as u16)]
+                .modifier
+                .contains(Modifier::REVERSED)
+        });
+        assert!(beta_row, "selected device row must be highlighted");
+        assert!(!buf[(0, p_local as u16)]
+            .modifier
+            .contains(Modifier::REVERSED));
+    }
+
+    #[test]
+    fn localhost_divider_shows_shared_config_membership() {
+        use crate::ui::types::DeviceSection;
+        for (in_shared, needle) in [
+            (true, "── localhost (added) ──"),
+            (false, "── localhost (not added) ──"),
+        ] {
+            let backend = TestBackend::new(80, 24);
+            let mut terminal = Terminal::new(backend).unwrap();
+            let devices = vec![ui_device_shared("k-local", "myhost", DeviceSection::Local, in_shared)];
+            terminal
+                .draw(|frame| {
+                    render_all_panes(
+                        frame,
+                        frame.area(),
+                        ActivePane::main_menu(),
+                        NavFocus::Center,
+                        &devices,
+                        Some(0),
+                        &[],
+                        0,
+                        &HashMap::new(),
+                        &HashMap::new(),
+                        &[],
+                        None,
+                    );
+                })
+                .unwrap();
+            let buf = terminal.backend().buffer();
+            let lines: Vec<String> = (0..buf.area.height)
+                .map(|y| {
+                    (0..buf.area.width)
+                        .map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' '))
+                        .collect()
+                })
+                .collect();
+            assert!(
+                lines.iter().any(|l| l.contains(needle)),
+                "divider {needle} not rendered for in_shared_config={in_shared}"
+            );
+        }
+    }
+
+    #[test]
+    fn users_pane_pins_current_user_then_added_then_not_added() {
+        use crate::ui::types::{UiUser, UserStatus};
+        let backend = TestBackend::new(60, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let users = vec![
+            UiUser { name: "matthias".to_string(), status: UserStatus::KeyInstalled, added: true, pinned: true, is_default: false, incoming: None },
+            UiUser { name: "alice".to_string(), status: UserStatus::Confirmed, added: true, pinned: false, is_default: false, incoming: None },
+            UiUser { name: "bob".to_string(), status: UserStatus::Temporary, added: false, pinned: false, is_default: false, incoming: None },
+        ];
+        terminal
+            .draw(|frame| {
+                render_users_panel(frame, frame.area(), &users, Some(2), true);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let lines: Vec<String> = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' '))
+                    .collect()
+            })
+            .collect();
+        let pos = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} not rendered"))
+        };
+        let p_cur_div = pos("── current user (added) ──");
+        let p_matthias = pos("matthias");
+        let p_added_div = pos("── added ──");
+        let p_alice = pos("alice");
+        let p_na_div = pos("── not added ──");
+        let p_bob = pos("bob");
+        assert!(
+            p_cur_div < p_matthias
+                && p_matthias < p_added_div
+                && p_added_div < p_alice
+                && p_alice < p_na_div
+                && p_na_div < p_bob,
+            "users out of order: {p_cur_div} {p_matthias} {p_added_div} {p_alice} {p_na_div} {p_bob}"
+        );
+        // The selection index addresses user rows, not dividers: index 2
+        // highlights "bob".
+        let bob_row = (0..buf.area.width)
+            .any(|x| buf[(x, p_bob as u16)].modifier.contains(Modifier::REVERSED));
+        assert!(bob_row, "selected user row must be highlighted");
+        assert!(!buf[(0, p_matthias as u16)]
+            .modifier
+            .contains(Modifier::REVERSED));
+    }
+
+    /// The device's default user is the pinned first row, under its own
+    /// `── default ──` divider, ahead of the membership groups; the divider
+    /// alone marks the row (the status column keeps its plain label). The
+    /// selection index addresses the user rows, not the dividers.
+    #[test]
+    fn users_pane_pins_default_user_under_its_own_divider() {
+        use crate::ui::types::{UiUser, UserStatus};
+        let backend = TestBackend::new(60, 12);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let users = vec![
+            UiUser { name: "alice".to_string(), status: UserStatus::Confirmed, added: true, pinned: false, is_default: true, incoming: None },
+            UiUser { name: "matthias".to_string(), status: UserStatus::Confirmed, added: true, pinned: true, is_default: false, incoming: None },
+            UiUser { name: "bob".to_string(), status: UserStatus::Temporary, added: false, pinned: false, is_default: false, incoming: None },
+        ];
+        terminal
+            .draw(|frame| {
+                render_users_panel(frame, frame.area(), &users, Some(1), true);
+            })
+            .unwrap();
+        let buf = terminal.backend().buffer();
+        let lines: Vec<String> = (0..buf.area.height)
+            .map(|y| {
+                (0..buf.area.width)
+                    .map(|x| buf[(x, y)].symbol().chars().next().unwrap_or(' '))
+                    .collect()
+            })
+            .collect();
+        let pos = |needle: &str| {
+            lines
+                .iter()
+                .position(|l| l.contains(needle))
+                .unwrap_or_else(|| panic!("{needle} not rendered"))
+        };
+        let p_def_div = pos("── default ──");
+        let p_alice = pos("alice");
+        let p_cur_div = pos("── current user (added) ──");
+        let p_matthias = pos("matthias");
+        let p_bob = pos("bob");
+        assert!(
+            p_def_div < p_alice
+                && p_alice < p_cur_div
+                && p_cur_div < p_matthias
+                && p_matthias < p_bob,
+            "users out of order: {p_def_div} {p_alice} {p_cur_div} {p_matthias} {p_bob}"
+        );
+        // The divider marks the default row; the status column does not repeat it.
+        assert!(lines[p_alice].contains("confirmed"), "alice row: {}", lines[p_alice]);
+        assert!(!lines[p_alice].contains("default"), "alice row: {}", lines[p_alice]);
+        // Selection index 1 addresses "matthias" even with two divider rows above.
+        let matthias_row = (0..buf.area.width)
+            .any(|x| buf[(x, p_matthias as u16)].modifier.contains(Modifier::REVERSED));
+        assert!(matthias_row, "selected user row must be highlighted");
+        assert!(!buf[(0, p_alice as u16)].modifier.contains(Modifier::REVERSED));
+        assert!(!buf[(0, p_def_div as u16)].modifier.contains(Modifier::REVERSED));
     }
 }

@@ -43,6 +43,8 @@ see [Architecture](../architecture.md#file-layout-one-file-per-responsibility).
 | Function | Purpose |
 |----------|---------|
 | `add_device_to_config(home, ssh_config, beacon, name, new_count) -> Option<Device>` | Verify the announced host key, write the placeholder device file to the `tmp/` overlay (never committed), update `~/.ssh/config` |
+| `add_local_device_to_config(home) -> bool` | Add the **local** device to the shared configuration (device file + current user file, committed). The localhost is never added implicitly — this and the TUI localhost row (`a`) are the only two local add paths; the remote `regroup receive-add-local` call (and the first step of `receive-install-key`) go through this |
+| `remove_local_device_from_config(home) -> bool` | Remove the local device from the shared configuration (git-layer directory deleted and the deletion committed; `tmp/` overlay kept) |
 | `remove_device(home, ssh_config, device, last_ip) -> bool` | Delete the device directory in both proxy layers (`git/` deletion committed, propagates via sync; `tmp/` copy removed) + local traces |
 | `remove_local_traces(home, ssh_config, device, last_ip)` | `~/.ssh/config` block, known_hosts entries (last known IP), git remote |
 | `wipe(home, ssh_config, devices) -> Result<(), String>` | Remove all regroup `Host` blocks, then delete `~/.regroup-config` entirely |
@@ -52,7 +54,7 @@ see [Architecture](../architecture.md#file-layout-one-file-per-responsibility).
 
 | Function | Purpose |
 |----------|---------|
-| `sync_git(home, temp_users)` | Configure a git remote for every known device (except self), then pull from and push to each remote; per-remote results are always logged |
+| `sync_git(home, temp_users, scope)` | Configure a git remote for every known device (except self), then pull from and push to each in-scope `user@device` target; per-target results are always logged. `scope` is a `SyncScope`: `All` (every device, every user), `Device(name)` (one device, every user of it), `User { device, user }` (every device and user, except `device` as `user` only) — set by where in the TUI the sync was triggered |
 | `trust_new_signing_key(home, beacon)` | After a signing-key rotation is accepted, pull the device's authoritative `device.json` |
 
 ## keys.rs — connection key management
@@ -67,11 +69,29 @@ subcommands on the target device (see [internal.md](internal.md)), and by the
 TUI key actions on the source device, which then run
 `ssh user@device regroup receive-install-key ...` / `receive-remove-key ...`.
 
+Two details matter for the key actions to work from the TUI's temporary
+CLI mode on any network:
+
+- The transport address is the **IP the device advertised in its beacon**
+  (`known_ip` in the interactive state), never the device name: no DNS, no
+  `~/.ssh/config` alias — regroup writes that alias itself, so resolving
+  through it would be circular and would break wherever the name does not
+  resolve. `is_reachable` is therefore a plain TCP connect to `ip:port`; it
+  must not run an authenticated `ssh ... true` probe either, because
+  installing a key is exactly the case where only password auth is
+  available yet. The key actions dial `ssh -p <port> <user>@<ip>` directly
+  (options before the destination).
+- The key actions spawn `ssh` with **inherited** stdin/stdout/stderr, so the
+  password prompt is shown and can be answered. Capturing the streams with
+  `Command::output()` nulls the child's stdin and makes password auth
+  impossible (`Permission denied (publickey,password)` with no prompt).
+
 ## shell.rs
 
 `shell_rc_file(home)` and `setup_cd(home) -> Result<PathBuf, String>` —
 install or refresh the `regroup-cd` shell function in `~/.zshrc` /
-`~/.bashrc`. Reachable from the TUI (key `c` in the Added panel).
+`~/.bashrc`. Reachable from the TUI (key `c` with an added row selected in
+the Devices panel).
 
 ## selftest.rs
 

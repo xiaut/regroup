@@ -22,11 +22,26 @@ pub enum Ui {
 impl Ui {
     /// Start the interface: full-screen when stdout is a terminal, plain
     /// otherwise. When `force_cli` is true, always use plain mode.
+    ///
+    /// In full-screen mode the session is opened with a `CLI -> TUI (start)`
+    /// marker in the log stream (the closing `TUI -> CLI (...)` marker is
+    /// logged at the end of `interactive::run`). Plain mode has no screen
+    /// switch, so it logs no marker.
     pub fn start(force_cli: bool) -> Ui {
         if !force_cli && io::stdout().is_terminal() {
-            let terminal = ratatui::init();
             let (tx, log_rx) = mpsc::channel();
             let _ = LOG_TX.set(tx);
+            // Opening marker of the TUI session, so the CLI-visible stream
+            // shows where the full-screen session begins. Printed while the
+            // normal screen is still active — before `ratatui::init()`
+            // switches to the alternate screen, so the line stays in the
+            // CLI scrollback — and recorded in the channel, so the Logs
+            // pane shows it too.
+            {
+                let _direct = crate::ui::DirectOutputGuard::new();
+                crate::ui::log("CLI -> TUI (start)");
+            }
+            let terminal = ratatui::init();
             Ui::Tty(Box::new(TtyUi {
                 terminal,
                 log_rx,
@@ -34,10 +49,8 @@ impl Ui {
                 log_scroll: 0,
                 question: Question::idle(),
                 input: String::new(),
-                detected: Vec::new(),
-                added: Vec::new(),
-                detected_selected: None,
-                added_selected: None,
+                devices: Vec::new(),
+                devices_selected: None,
                 delete_selected: None,
                 users: Vec::new(),
                 users_selected: None,
@@ -63,37 +76,30 @@ impl Ui {
         }
     }
 
-    /// Update the device panels (ignored in plain mode).
-    pub fn set_devices(&mut self, detected: Vec<UiDevice>, added: Vec<UiDevice>) {
+    /// Update the Devices panel rows (ignored in plain mode).
+    pub fn set_devices(&mut self, devices: Vec<UiDevice>) {
         if let Ui::Tty(ui) = self {
-            ui.detected = detected;
-            ui.added = added;
+            ui.devices = devices;
         }
     }
 
-    /// Highlight the selected row of the Detected panel.
-    pub fn set_selected(&mut self, selected: Option<usize>) {
+    /// Highlight the selected row of the Devices panel.
+    pub fn set_devices_selected(&mut self, selected: Option<usize>) {
         if let Ui::Tty(ui) = self {
-            ui.detected_selected = selected;
+            ui.devices_selected = selected;
         }
     }
 
-    /// Highlight the selected row of the Added panel (delete mode).
+    /// Highlight the selected row of the Devices panel (delete mode).
     pub fn set_delete_selected(&mut self, selected: Option<usize>) {
         if let Ui::Tty(ui) = self {
             ui.delete_selected = selected;
         }
     }
 
-    /// Highlight the selected row of the Added panel (normal mode).
-    pub fn set_added_selected(&mut self, selected: Option<usize>) {
-        if let Ui::Tty(ui) = self {
-            ui.added_selected = selected;
-        }
-    }
-
     /// Update the Users panel: the users of the device selected in the
-    /// Added panel, and the selected row (ignored in plain mode).
+    /// Devices panel (local or added), and the selected row (ignored in
+    /// plain mode).
     pub fn set_users(&mut self, users: Vec<UiUser>, selected: Option<usize>) {
         if let Ui::Tty(ui) = self {
             ui.users = users;
@@ -149,9 +155,25 @@ impl Ui {
     }
 
     /// Execute a function with a clean terminal (restored to normal mode),
-    /// then reinitialize the TUI terminal afterwards. This is useful when
-    /// running CLI commands from within the TUI that need a clean terminal.
-    pub fn with_clean_terminal<F, R>(&mut self, f: F) -> R
+    /// then reinitialize the TUI terminal afterwards. This is a temporary
+    /// CLI pass from the TUI, labelled `action`: the pass is delimited in
+    /// the one log stream by `TUI -> CLI (<action>)` and `CLI -> TUI
+    /// (<action>)` markers. For the whole CLI-visible window — the function
+    /// itself and the "press Enter to return" pause — direct output mode is
+    /// on, so everything logged during the pass (by this function or by
+    /// background threads) is printed to stdout and appears in the CLI,
+    /// while still being recorded in the stream, so the full pass reappears
+    /// in the Logs pane when the TUI resumes. The guard restores the
+    /// previous mode when the pass ends, even on panic.
+    ///
+    /// Reserve this full pass (screen switch + pause) for actions that run
+    /// a subprocess needing the live terminal — git pull/push and ssh may
+    /// prompt for a password, which only works with the screen switched
+    /// away. Actions that need no live terminal run in place, unwrapped:
+    /// their log lines go to the Logs pane like any other, with no
+    /// transition markers (the TUI never left, so there is no transition
+    /// to mark).
+    pub fn with_clean_terminal<F, R>(&mut self, action: &str, f: F) -> R
     where
         F: FnOnce() -> R,
     {
@@ -161,21 +183,27 @@ impl Ui {
                 // Restore the terminal (leave alternate screen, disable raw mode)
                 ratatui::restore();
 
-                // Enable direct output mode so logs are printed to stdout immediately
-                // instead of being queued in the channel
-                crate::ui::set_direct_output_mode(true);
-                
+                // Direct output mode for the whole pass, until the TUI is
+                // re-initialized below: logs print to stdout immediately (and
+                // are still recorded in the channel for the Logs pane)
+                let _direct = crate::ui::DirectOutputGuard::new();
+
+                // Mark the TUI -> CLI transition in the stream (printed in
+                // the CLI now, shown in the Logs pane when the TUI resumes)
+                crate::ui::log(&format!("TUI -> CLI ({action})"));
+
                 // Execute the function
                 let result = f();
-
-                // Disable direct output mode
-                crate::ui::set_direct_output_mode(false);
 
                 // Pause to let the user read the output
                 println!("\nPress Enter to return to the TUI...");
                 let _ = io::stdout().flush();
                 let mut input = String::new();
                 let _ = io::stdin().read_line(&mut input);
+
+                // Mark the CLI -> TUI transition before re-entering the
+                // alternate screen (still printed in the CLI, still recorded)
+                crate::ui::log(&format!("CLI -> TUI ({action})"));
 
                 // Reinitialize the terminal
                 // Note: ratatui::init() panics on failure, which is acceptable here
@@ -185,10 +213,26 @@ impl Ui {
                 result
             }
             Ui::Plain(_) => {
-                // In plain mode, just execute the function
-                // Direct output mode is already false in plain mode
+                // In plain mode there is no TUI to switch away from: just
+                // execute the function, under the same contract — the log
+                // sink prints to stdout during the pass
+                let _direct = crate::ui::DirectOutputGuard::new();
                 f()
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Plain mode has no screen to switch away from: the pass wrapper just
+    // runs the function and returns its value.
+    #[test]
+    fn with_clean_terminal_runs_the_function_in_plain_mode() {
+        let mut ui = Ui::Plain(PlainUi::new());
+        let result = ui.with_clean_terminal("git sync", || "done");
+        assert_eq!(result, "done");
     }
 }

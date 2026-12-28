@@ -21,9 +21,10 @@ report through the same `regroup::logging` sink.
 ## Rule 1 — Announce password prompts before they happen
 
 Whenever regroup runs an operation that may ask the user for a password or
-credentials (`ssh`, `ssh-keyscan`, `git pull`/`push` against an authenticated
-remote), a log line must explain what is about to happen **just before** the
-operation starts. In full-screen mode the external command's prompt is visible
+credentials (`ssh`, `git pull`/`push` against an authenticated remote — note
+that `ssh-keyscan` never prompts: it only fetches host keys without
+authenticating), a log line must explain what is about to happen **just
+before** the operation starts. In full-screen mode the external command's prompt is visible
 (stderr is passed through in direct output mode), but without the log line the
 user cannot tell *why* a prompt appeared.
 
@@ -59,6 +60,57 @@ includes at least:
 
 When adding a branch that is not the normal path, add a log line in that
 branch.
+
+## Rule 3 — One log stream; the CLI shows only the CLI passes
+
+There is a **single log stream**. The **Logs pane of the full-screen TUI
+always shows it in full**. A **temporary CLI pass** (`Ui::with_clean_terminal`)
+is the only time the stream is also printed to the CLI — so **the CLI shows
+exactly the lines emitted during passes**, and **everything shown in the CLI
+during a pass appears in the Logs pane** when the TUI resumes. Each pass is
+delimited in the stream by two markers: `TUI -> CLI (<action>)` when the pass
+starts and `CLI -> TUI (<action>)` when the TUI resumes. Reserve the pass
+for actions that run a subprocess needing the live terminal — git sync,
+signing-key trust (pulls from the device), SSH key install/remove — because
+git pull/push and ssh may prompt for a password, which only works with the
+screen switched away. All other actions (device add/remove, wipe, setup-cd)
+run in place, unwrapped: their log lines land in the Logs pane like any
+other, with no pass markers of their own — the screen never switches during
+them, so there is no transition to mark.
+
+The full-screen session itself is delimited the same way: `CLI -> TUI
+(start)` is logged when the TUI takes the terminal (printed to the CLI
+before the alternate screen opens, so it stays in the scrollback, and
+recorded in the stream), and `TUI -> CLI (quit)` — or `TUI -> CLI (wipe)`
+when the session ends by wiping the configuration — is logged when the
+interactive loop exits. `TtyUi`'s `Drop` restores the terminal and then
+prints the remaining stream to stdout, so the closing marker is the last
+line in the CLI as well. In plain (CLI) mode there is no screen switch,
+so no markers are logged: the whole output is already the CLI stream.
+
+Mechanics:
+
+- The pass window (the operation itself and the "press Enter to return"
+  pause, until the TUI is re-initialized) is bracketed by a RAII guard
+  (`DirectOutputGuard`) that switches the sink to direct output mode and
+  restores it even on panic. In this mode `log()` / `log_device()` print
+  to stdout in addition to being recorded in the UI channel.
+- External commands whose output belongs to the stream run through
+  `ui::run_logged` (git, ssh, ...): in direct output mode their stdin is
+  inherited and their stdout/stderr are forwarded live to the CLI —
+  interactive prompts work, the output appears in the CLI — and recorded
+  into the UI channel; outside a pass their output is captured and logged
+  line by line.
+
+Consequences for new code:
+
+- Always log through `log()` / `log_device()` — never send `UiEvent`s to
+  the channel directly outside `logging.rs` (`record()` is for output
+  already shown live in the CLI during a pass). `pulse_device` is the only
+  channel-only event and is a row animation, not a log line.
+- Run external commands through `ui::run_logged`, never a bare `Command`
+  with inherited or captured streams, so their output lands in the stream
+  in both modes.
 
 ## Message style
 

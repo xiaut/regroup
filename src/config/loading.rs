@@ -15,7 +15,7 @@ use super::{
     CONFIG_DIR, Conf, DeviceName, DEVICES_DIR, GLOBAL_CONFIG_FILE, GlobalSettings,
     Device, device_dir, device_file_path,
 };
-use crate::discovery::local::host_name;
+use crate::discovery::local::{host_name, local_user};
 use crate::git::{check_repo, git_init};
 use crate::ssh::keys::SigningPublicKeyB64;
 use crate::ssh::public_key::get_ssh_server_public_key;
@@ -41,10 +41,14 @@ fn warn(msg: &str) {
 }
 
 // ============================================================
-// Auto-create device configuration
+// Local device file creation (explicit add only)
 // ============================================================
 
-/// Auto-create device configuration with self-detected information
+/// Create this device's own device file with self-detected information.
+/// Never called implicitly at load time: the local device joins the
+/// shared configuration only through an explicit add — the TUI localhost
+/// row (key 'a') or the `regroup receive-add-local` remote call, both
+/// going through `cli::add_local_device_to_config`.
 pub fn create_device_config(config_dir: &Path) -> Result<Device, String> {
     let hostname = host_name();
 
@@ -80,6 +84,7 @@ pub fn create_device_config(config_dir: &Path) -> Result<Device, String> {
         signing_public_key,
         port: 22,
         port_explicit: false,
+        default_user: None,
     };
 
     // Validate the device configuration
@@ -96,9 +101,10 @@ pub fn create_device_config(config_dir: &Path) -> Result<Device, String> {
         return Err(format!("cannot save device config: {}", e));
     }
 
-    // First run: the device file is the repository's initial commit, so the
-    // local branch exists before any sync with another device (a removal
-    // on a commit-less repository cannot be committed).
+    // On the first explicit add, the device file is the repository's
+    // initial commit, so the local branch exists before any sync with
+    // another device (a removal on a commit-less repository cannot be
+    // committed).
     if let Err(e) = crate::git::sync::git_add_and_commit_file(
         config_dir,
         &device_path,
@@ -221,33 +227,20 @@ pub fn load_config() -> Conf {
         }
     }
 
-    // Check if current device's config exists, if not create it
+    // The local device is NOT implicitly added to the shared
+    // configuration: it joins only when the user explicitly asks for it —
+    // 'a' on the localhost row in the TUI, or the `regroup receive-add-local`
+    // remote call (both go through cli::add_local_device_to_config).
+    // A removal of the local device is therefore respected as-is.
     let local_hostname = host_name();
-    let local_ssh_public_key = get_ssh_server_public_key();
 
-    let current_device_exists = devices.iter().any(|d| {
-        d.name.as_str() == local_hostname || (local_ssh_public_key.as_ref() == Some(&d.ssh_public_key))
-    });
-
-    if !current_device_exists {
-        // Auto-create this device's configuration
-        match create_device_config(&config_dir) {
-            Ok(new_device) => {
-                devices.push(new_device);
-            }
-            Err(e) => {
-                warn(&format!("could not create device config: {}", e));
-            }
-        }
-    }
-
-    // Record the current user on the local device (first run only):
-    // `devices/<self>/users/<user>.json` is written once and committed,
-    // so other devices learn who this device's users are through git.
+    // Record the current user on the local device when it is in the
+    // shared configuration: `devices/<self>/users/<user>.json` is written
+    // once and committed, so other devices learn who this device's users
+    // are through git.
     if devices.iter().any(|d| d.name.as_str() == local_hostname) {
-        let current_user =
-            env::var("USER").unwrap_or_else(|_| env::var("LOGNAME").unwrap_or_default());
-        if !current_user.is_empty() {
+        let current_user = local_user();
+        if !current_user.is_empty() && current_user != "unknown" {
             match ensure_local_user_file(&config_dir, &local_hostname, &current_user) {
                 Ok(true) => {
                     let user_path = super::users::user_file_path(
@@ -277,7 +270,7 @@ pub fn load_config() -> Conf {
 
     if devices.is_empty() {
         warn(&format!(
-            "no devices configured in {} — first device will be auto-created on first run",
+            "no devices in the shared configuration ({}) — the local device is not added implicitly; add it with 'a' on the localhost row (TUI)",
             config_dir.display()
         ));
     }

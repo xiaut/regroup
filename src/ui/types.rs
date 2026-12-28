@@ -43,15 +43,15 @@ impl KeyBinding {
 /// ui::keys appends it to every pane's key list.
 pub const HELP_KEY: KeyBinding = KeyBinding::internal(KeyCode::Char('?'), "?", "help");
 
-/// Keys that work while the help panel is open.
+/// Keys that work while the help panel is open. Esc is the only key
+/// that closes it; `?` opens it from any pane (HELP_KEY) but does not
+/// close it.
 pub static HELP_BINDINGS: &[KeyBinding] = &[
     KeyBinding::internal(KeyCode::Up, "Up", "scroll help"),
     KeyBinding::internal(KeyCode::Down, "Down", "scroll help"),
     KeyBinding::internal(KeyCode::PageUp, "PgUp", "scroll help"),
     KeyBinding::internal(KeyCode::PageDown, "PgDn", "scroll help"),
     KeyBinding::internal(KeyCode::Esc, "Esc", "close"),
-    KeyBinding::internal(KeyCode::Char('?'), "?", "close"),
-    KeyBinding::internal(KeyCode::Char('q'), "q", "close"),
 ];
 
 /// Render a binding list as a hint line body: `[key] desc   [key] desc`.
@@ -111,23 +111,58 @@ pub enum UiEvent {
     },
 }
 
+/// Which section of the Devices pane a row belongs to. The Devices pane
+/// is one list, each section under its divider row: localhost (the local
+/// device), then added (known) devices, then detected (pending) ones.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum DeviceSection {
+    /// The device regroup is running on (always the first row).
+    Local,
+    /// A device in the configuration (added).
+    Added,
+    /// A device announced but not yet accepted (detected).
+    Detected,
+}
+
+impl DeviceSection {
+    /// Label of the divider row introducing this section of the
+    /// Devices pane.
+    pub fn label(&self) -> &'static str {
+        match self {
+            DeviceSection::Local => "localhost",
+            DeviceSection::Added => "added",
+            DeviceSection::Detected => "detected",
+        }
+    }
+
+    /// Idle status text of a row in this section, when it has no
+    /// animated message.
+    pub fn idle_status(&self) -> &'static str {
+        match self {
+            DeviceSection::Local => "this device",
+            DeviceSection::Added => "known",
+            DeviceSection::Detected => "detected",
+        }
+    }
+}
+
 /// New navigation model (docs/navigation.md).
 ///
 /// The user is virtually at the center of the screen.
-/// Arrows move directionally: Left (Detected), Right (Added), Down (Logs).
+/// Arrows move directionally: Up (Devices, the single device list on top
+/// of the dashboard), Down (Logs, below).
 /// Enter goes deeper, Esc goes back.
-/// Users sub-panel is nested inside Added (reached by Right from Added fullscreen).
+/// Users sub-panel is nested inside Devices (reached by Right/Enter from
+/// Devices with the local or an added device selected).
 ///
 /// Navigation focus: which direction from center.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum NavFocus {
     /// At center, no panel engaged - all panels visible (overview)
     Center,
-    /// Focus on Detected panel (left from center)
-    Detected,
-    /// Focus on Added panel (right from center)
-    Added,
-    /// Focus on Users sub-panel (nested inside Added, right from Added fullscreen)
+    /// Focus on the Devices panel (up from center)
+    Devices,
+    /// Focus on Users sub-panel (nested inside Devices, right from Devices fullscreen)
     Users,
     /// Focus on Logs panel (down from center)
     Logs,
@@ -190,51 +225,49 @@ impl Navigation {
     }
 
     /// Handle a navigation key press, return the new navigation state.
-    pub fn handle_key(self, key: KeyCode, _has_users: bool) -> Self {
+    ///
+    /// `selected_section` is the section of the selected row in the
+    /// Devices pane, and `has_users` whether that device has at least one
+    /// user: from the Devices pane, the local row and an added device row
+    /// open the Users sub-panel (a detected row has no users yet) — but
+    /// only when the device has users; with none, the Users pane is not
+    /// reachable. On any other row Right/Enter do nothing.
+    pub fn handle_key(self, key: KeyCode, selected_section: Option<DeviceSection>, has_users: bool) -> Self {
         use KeyCode::*;
         use NavDepth::*;
         use NavFocus::*;
 
         match (self.focus, self.depth, key) {
-            // From Center (overview) - panels are always navigable, even when empty
-            (Center, None, Left) => Navigation { focus: Detected, depth: Some(Selected) },
-            (Center, None, Right) => Navigation { focus: Added, depth: Some(Selected) },
+            // From Center (overview) - panels are always navigable, even
+            // when empty. The Devices panel is above the center, the Logs
+            // panel below: Up/Right and Down point at them.
+            (Center, None, Up | Right) => Navigation { focus: Devices, depth: Some(Selected) },
             (Center, None, Down) => Navigation { focus: Logs, depth: Some(Selected) },
-            (Center, None, Up) => self,
-            (Center, None, Enter) => self, // Needs direction first
-            (Center, None, Esc) => self,
+            (Center, None, Left) | (Center, None, Enter) | (Center, None, Esc) => self,
 
-            // Esc: always go back
-            (Detected, Some(Selected), Esc) => Navigation::overview(),
-            (Detected, Some(Fullscreen), Esc) => Navigation { focus: Detected, depth: Some(Selected) },
-            (Added, Some(Selected), Esc) => Navigation::overview(),
-            (Added, Some(Fullscreen), Esc) => Navigation { focus: Added, depth: Some(Selected) },
-            (Users, Some(Fullscreen), Esc) => Navigation { focus: Added, depth: Some(Fullscreen) },
+            // Esc always goes back. From the Devices/Users panes Left also
+            // goes back: Up/Down are consumed by the row lists (the
+            // documented exception), so they cannot exit the pane.
+            (Devices, Some(Selected), Esc | Left) => Navigation::overview(),
+            (Users, Some(Selected), Esc | Left) => Navigation { focus: Devices, depth: Some(Selected) },
             (Logs, Some(Selected), Esc) => Navigation::overview(),
             (Logs, Some(Fullscreen), Esc) => Navigation { focus: Logs, depth: Some(Selected) },
 
-            // Enter: go one level deeper
-            (Detected, Some(Selected), Enter) => Navigation { focus: Detected, depth: Some(Fullscreen) },
-            (Added, Some(Selected), Enter) => Navigation { focus: Added, depth: Some(Fullscreen) },
-            (Added, Some(Fullscreen), Enter) => Navigation { focus: Users, depth: Some(Fullscreen) },
-            (Logs, Some(Selected), Enter) => Navigation { focus: Logs, depth: Some(Fullscreen) },
+            // Right/Enter open the Users sub-panel when the local or an
+            // added device row is selected (a detected row has no users
+            // yet) and that device has at least one user — with no users
+            // the Users pane is not reachable. The Devices pane has no
+            // fullscreen mode anymore: the Logs pane is a small
+            // always-visible strip, so the Devices pane is always big.
+            (Devices, Some(Selected), Right | Enter) => match selected_section {
+                Some(DeviceSection::Local | DeviceSection::Added) if has_users => {
+                    Navigation { focus: Users, depth: Some(Selected) }
+                }
+                _ => self,
+            },
 
-            // Left arrow: toward the Detected panel (left of center),
-            // each press goes one step deeper; Right rewinds.
-            (Detected, Some(Selected), Left) => Navigation { focus: Detected, depth: Some(Fullscreen) },
-            (Detected, Some(Selected), Right) => Navigation::overview(),
-            (Detected, Some(Fullscreen), Right) => Navigation { focus: Detected, depth: Some(Selected) },
-            (Added, Some(Selected), Left) => Navigation::overview(),
-            (Added, Some(Fullscreen), Left) => Navigation { focus: Added, depth: Some(Selected) },
-            (Users, Some(Fullscreen), Left) => Navigation { focus: Added, depth: Some(Fullscreen) },
-
-            // Right arrow: toward the Added panel (right of center),
-            // each press goes one step deeper; Left rewinds.
-            (Added, Some(Selected), Right) => Navigation { focus: Added, depth: Some(Fullscreen) },
-            (Added, Some(Fullscreen), Right) => Navigation { focus: Users, depth: Some(Fullscreen) },
-
-            // Down/Up arrows: toward the Logs panel (below center)
-            (Logs, Some(Selected), Down) => Navigation { focus: Logs, depth: Some(Fullscreen) },
+            // Logs pane (below center): Down/Enter zoom it fullscreen.
+            (Logs, Some(Selected), Down | Enter) => Navigation { focus: Logs, depth: Some(Fullscreen) },
             (Logs, Some(Selected), Up) => Navigation::overview(),
 
             // Note: in Logs/Fullscreen, Up/Down scroll the content (handled
@@ -246,20 +279,18 @@ impl Navigation {
     }
 
     /// Get list navigation action for Up/Down in lists.
-    /// Only returns actions when in Fullscreen depth (not Selected).
+    /// Only returns actions when a list pane is focused (Selected depth).
     pub fn list_nav_action(&self, key: KeyCode) -> Option<Action> {
         use KeyCode::*;
-        
-        // List navigation only works in Fullscreen depth
-        if !self.is_fullscreen() {
+
+        // List navigation only works when the list pane is focused
+        if self.depth != Some(NavDepth::Selected) {
             return None;
         }
 
         match (self.focus, key) {
-            (NavFocus::Detected, Up) => Some(Action::PendingSelectPrev),
-            (NavFocus::Detected, Down) => Some(Action::PendingSelectNext),
-            (NavFocus::Added, Up) => Some(Action::AddedSelectPrev),
-            (NavFocus::Added, Down) => Some(Action::AddedSelectNext),
+            (NavFocus::Devices, Up) => Some(Action::DevicesSelectPrev),
+            (NavFocus::Devices, Down) => Some(Action::DevicesSelectNext),
             (NavFocus::Users, Up) => Some(Action::UsersSelectPrev),
             (NavFocus::Users, Down) => Some(Action::UsersSelectNext),
             _ => None,
@@ -267,20 +298,41 @@ impl Navigation {
     }
 
     /// Get the corresponding ActivePane for this navigation state.
-    /// For Selected depth, returns MainMenu to show the dashboard with the panel highlighted.
-    /// For Fullscreen depth, returns the specific pane to show it full-screen.
+    /// The Devices and Users panes are shown as soon as they are focused
+    /// (the Devices pane has no fullscreen mode); the Logs pane only
+    /// fills the screen at Fullscreen depth — at Selected depth the
+    /// dashboard stays up with the Logs strip highlighted.
     pub fn active_pane(&self) -> ActivePane {
         match (self.focus, self.depth) {
             (NavFocus::Center, _) => ActivePane::main_menu(),
-            (NavFocus::Detected, Some(NavDepth::Fullscreen)) => ActivePane::detected(),
-            (NavFocus::Added, Some(NavDepth::Fullscreen)) => ActivePane::added(),
-            (NavFocus::Users, Some(NavDepth::Fullscreen)) => ActivePane::users(),
+            (NavFocus::Devices, Some(_)) => ActivePane::devices(),
+            (NavFocus::Users, Some(_)) => ActivePane::users(),
             (NavFocus::Logs, Some(NavDepth::Fullscreen)) => ActivePane::logs(),
-            // For Selected depth, return MainMenu to show dashboard with panel highlighted
             _ => ActivePane::main_menu(),
         }
     }
 
+}
+
+/// The extra context the key dictionary of a pane state depends on,
+/// beyond `(focus, depth)`: which row is selected in the Devices pane
+/// (drives the action keys of the fullscreen Devices pane) and, in the
+/// Users pane, whether the selected user row is an external (incoming
+/// connection) row.
+#[derive(Clone, Copy, Debug)]
+pub struct PaneKeyCtx {
+    pub selected_section: Option<DeviceSection>,
+    /// Whether the local device is in the shared configuration — drives
+    /// the localhost row's keys (add vs remove from the shared config).
+    pub local_in_config: bool,
+    /// Whether the selected Users row is an external row (an incoming
+    /// connection of the localhost device) — drives the revoke key.
+    pub user_external: bool,
+    /// Whether the device selected in the Devices pane has at least one
+    /// user — drives the Right/Enter entry into the Users sub-panel: with
+    /// no users the pane is not reachable, so the entry keys are not
+    /// offered.
+    pub has_users: bool,
 }
 
 /// The key dictionary of a pane state: every key that works in
@@ -290,28 +342,78 @@ impl Navigation {
 /// This is the single source of truth for the pane states: the hint
 /// lines and the key dispatch are both derived from these lists, so a
 /// key that is not listed here is not handled.
-pub fn pane_keys(focus: NavFocus, depth: Option<NavDepth>, confirmed_user: bool) -> &'static [KeyBinding] {
+///
+/// Pick the key table of a Devices-pane row with or without the Users
+/// entry keys (Right/Enter): the Users sub-panel is only reachable when
+/// the selected device has at least one user, so with no users the entry
+/// keys are left out (never advertised, never handled).
+const fn with_users_entry(
+    has_users: bool,
+    with: &'static [KeyBinding],
+    without: &'static [KeyBinding],
+) -> &'static [KeyBinding] {
+    if has_users {
+        with
+    } else {
+        without
+    }
+}
+
+pub fn pane_keys(focus: NavFocus, depth: Option<NavDepth>, ctx: PaneKeyCtx) -> &'static [KeyBinding] {
     use NavDepth::*;
     use NavFocus::*;
     match (focus, depth) {
         (Center, None) => CENTER_KEYS,
         (Center, Some(Selected)) => &[],
         (Center, Some(Fullscreen)) => &[],
-        (Detected, None) => &[],
-        (Detected, Some(Selected)) => DETECTED_SELECTED_KEYS,
-        (Detected, Some(Fullscreen)) => DETECTED_FULLSCREEN_KEYS,
-        (Added, None) => &[],
-        (Added, Some(Selected)) => ADDED_SELECTED_KEYS,
-        (Added, Some(Fullscreen)) => ADDED_FULLSCREEN_KEYS,
+        (Devices, None) => &[],
+        // The Devices pane is always big (the Logs pane is a small
+        // strip), so focusing it already activates the row list.
+        (Devices, Some(Selected)) => match ctx.selected_section {
+            Some(DeviceSection::Added) => {
+                with_users_entry(ctx.has_users, DEVICES_ADDED_KEYS, DEVICES_ADDED_NO_USERS_KEYS)
+            }
+            Some(DeviceSection::Detected) => DEVICES_DETECTED_KEYS,
+            // The localhost row offers add or remove from the shared
+            // configuration, depending on its membership.
+            Some(DeviceSection::Local) => {
+                if ctx.local_in_config {
+                    with_users_entry(
+                        ctx.has_users,
+                        DEVICES_LOCAL_ADDED_KEYS,
+                        DEVICES_LOCAL_ADDED_NO_USERS_KEYS,
+                    )
+                } else {
+                    with_users_entry(
+                        ctx.has_users,
+                        DEVICES_LOCAL_NOT_ADDED_KEYS,
+                        DEVICES_LOCAL_NOT_ADDED_NO_USERS_KEYS,
+                    )
+                }
+            }
+            _ => with_users_entry(
+                ctx.has_users,
+                DEVICES_LOCAL_NOT_ADDED_KEYS,
+                DEVICES_LOCAL_NOT_ADDED_NO_USERS_KEYS,
+            ),
+        },
+        (Devices, Some(Fullscreen)) => &[],
         (Users, None) => &[],
-        (Users, Some(Selected)) => &[],
-        (Users, Some(Fullscreen)) => {
-            if confirmed_user {
-                USERS_FULLSCREEN_CONFIRMED_KEYS
+        (Users, Some(Selected)) => {
+            // An external row (incoming connection of the localhost
+            // device) only offers revoke.
+            if ctx.user_external {
+                USERS_EXTERNAL_KEYS
+            // On the localhost device no install/remove/remove-user key:
+            // connecting to the current device is nonsense, and only the
+            // current user's own data may be edited there.
+            } else if ctx.selected_section == Some(DeviceSection::Local) {
+                USERS_LOCAL_KEYS
             } else {
-                USERS_FULLSCREEN_TEMP_KEYS
+                USERS_KEYS
             }
         }
+        (Users, Some(Fullscreen)) => &[],
         (Logs, None) => &[],
         (Logs, Some(Selected)) => LOGS_SELECTED_KEYS,
         (Logs, Some(Fullscreen)) => LOGS_FULLSCREEN_KEYS,
@@ -320,38 +422,87 @@ pub fn pane_keys(focus: NavFocus, depth: Option<NavDepth>, confirmed_user: bool)
 
 use KeyCode::*;
 
+/// The main menu (overview): navigation plus the **global actions** —
+/// everything that is not specific to a device or a user (sync, wipe,
+/// setup-cd, connections). A selected device row or user row offers
+/// only its own specific actions instead (see the pane tables below).
 static CENTER_KEYS: &[KeyBinding] = &[
-    KeyBinding::internal(Left, "Left", "Detected"),
-    KeyBinding::internal(Right, "Right", "Added"),
-    KeyBinding::internal(Down, "Down", "Logs"),
+    // The Devices panel is above the center, the Logs panel below.
+    KeyBinding::internal(Up, "Up", "devices"),
+    KeyBinding::internal(Right, "Right", "devices"),
+    KeyBinding::internal(Down, "Down", "logs"),
+    // Global actions, available from the main menu.
+    KeyBinding::new(Char('s'), "s", "sync", Effect::Action(Action::Sync)),
+    KeyBinding::new(Char('w'), "w", "wipe", Effect::Action(Action::WipeMode)),
+    KeyBinding::new(Char('c'), "c", "setup-cd", Effect::Action(Action::SetupCdMode)),
     // Quit is only offered on the main menu (overview).
     KeyBinding::new(Char('q'), "q", "quit", Effect::Action(Action::Quit)),
 ];
 
-static DETECTED_SELECTED_KEYS: &[KeyBinding] = &[
-    KeyBinding::internal(Enter, "Enter", "fullscreen"),
-    KeyBinding::internal(Left, "Left", "fullscreen"),
-    KeyBinding::internal(Esc, "Esc", "back"),
-    KeyBinding::internal(Right, "Right", "back"),
-];
-
-static DETECTED_FULLSCREEN_KEYS: &[KeyBinding] = &[
-    KeyBinding::internal(Esc, "Esc", "back"),
-    KeyBinding::internal(Right, "Right", "back"),
-    KeyBinding::internal(Up, "Up", "select"),
-    KeyBinding::internal(Down, "Down", "select"),
-    KeyBinding::new(Char('a'), "a", "add", Effect::Action(Action::Add)),
-    KeyBinding::new(Char('n'), "n", "ignore", Effect::Action(Action::Ignore)),
-];
-
-static ADDED_SELECTED_KEYS: &[KeyBinding] = &[
-    KeyBinding::internal(Enter, "Enter", "fullscreen"),
-    KeyBinding::internal(Right, "Right", "fullscreen"),
+/// Focused Devices pane, local row selected, local device NOT in the
+/// shared configuration: it can be added back (key 'a' — plain "add", the
+/// data stays recoverable in git history, unlike a device deletion).
+/// The Users sub-panel (Right/Enter) shows the local device's own users.
+/// No add-user key here: a temporary user configures an outgoing
+/// connection, and connecting to the current device is nonsense — the
+/// local device's users are the local users (the current one is pinned).
+/// Global actions (sync, wipe, ...) are not repeated here — they live on
+/// the main menu.
+static DEVICES_LOCAL_NOT_ADDED_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Esc, "Esc", "back"),
     KeyBinding::internal(Left, "Left", "back"),
+    KeyBinding::internal(Up, "Up", "select"),
+    KeyBinding::internal(Down, "Down", "select"),
+    KeyBinding::internal(Enter, "Enter", "users"),
+    KeyBinding::internal(Right, "Right", "users"),
+    KeyBinding::new(Char('a'), "a", "add", Effect::Action(Action::AddLocalToConfig)),
 ];
 
-static ADDED_FULLSCREEN_KEYS: &[KeyBinding] = &[
+/// Same as [`DEVICES_LOCAL_NOT_ADDED_KEYS`] but without the Users entry
+/// keys: with no users on the local device the Users sub-panel is not
+/// reachable, so Right/Enter are not offered.
+static DEVICES_LOCAL_NOT_ADDED_NO_USERS_KEYS: &[KeyBinding] = &[
+    KeyBinding::internal(Esc, "Esc", "back"),
+    KeyBinding::internal(Left, "Left", "back"),
+    KeyBinding::internal(Up, "Up", "select"),
+    KeyBinding::internal(Down, "Down", "select"),
+    KeyBinding::new(Char('a'), "a", "add", Effect::Action(Action::AddLocalToConfig)),
+];
+
+/// Focused Devices pane, local row selected, local device in the shared
+/// configuration: it can be removed from it (key 'r' — plain "remove",
+/// not 'd' "delete": the local files stay recoverable in git history, and
+/// ~/.ssh/config / known_hosts are untouched — the local device has no
+/// such traces).
+static DEVICES_LOCAL_ADDED_KEYS: &[KeyBinding] = &[
+    KeyBinding::internal(Esc, "Esc", "back"),
+    KeyBinding::internal(Left, "Left", "back"),
+    KeyBinding::internal(Up, "Up", "select"),
+    KeyBinding::internal(Down, "Down", "select"),
+    KeyBinding::internal(Enter, "Enter", "users"),
+    KeyBinding::internal(Right, "Right", "users"),
+    KeyBinding::new(Char('r'), "r", "remove", Effect::Action(Action::RemoveLocalFromConfig)),
+];
+
+/// Same as [`DEVICES_LOCAL_ADDED_KEYS`] but without the Users entry keys:
+/// with no users on the local device the Users sub-panel is not reachable,
+/// so Right/Enter are not offered.
+static DEVICES_LOCAL_ADDED_NO_USERS_KEYS: &[KeyBinding] = &[
+    KeyBinding::internal(Esc, "Esc", "back"),
+    KeyBinding::internal(Left, "Left", "back"),
+    KeyBinding::internal(Up, "Up", "select"),
+    KeyBinding::internal(Down, "Down", "select"),
+    KeyBinding::new(Char('r'), "r", "remove", Effect::Action(Action::RemoveLocalFromConfig)),
+];
+
+/// Focused Devices pane with an added device selected: only
+/// device-specific actions plus entry into the Users sub-panel
+/// (Right/Enter) — the global actions live on the main menu, except sync
+/// which is context-scoped: here it syncs this device, every user of it.
+/// Key 'a' is free on this row (it adds the device on a detected row and
+/// the local device on the localhost row), so it is re-used for "add
+/// user": adding a user is device-specific, no user needs to be selected.
+static DEVICES_ADDED_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Esc, "Esc", "back"),
     KeyBinding::internal(Left, "Left", "back"),
     KeyBinding::internal(Up, "Up", "select"),
@@ -359,30 +510,87 @@ static ADDED_FULLSCREEN_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Enter, "Enter", "users"),
     KeyBinding::internal(Right, "Right", "users"),
     KeyBinding::new(Char('d'), "d", "delete", Effect::Action(Action::DeleteSelected)),
-    KeyBinding::new(Char('s'), "s", "sync", Effect::Action(Action::Sync)),
-    KeyBinding::new(Char('w'), "w", "wipe", Effect::Action(Action::WipeMode)),
-    KeyBinding::new(Char('c'), "c", "setup-cd", Effect::Action(Action::SetupCdMode)),
+    KeyBinding::new(Char('s'), "s", "sync device", Effect::Action(Action::Sync)),
+    KeyBinding::new(Char('a'), "a", "add user", Effect::Action(Action::AddTempUser)),
 ];
 
-static USERS_FULLSCREEN_CONFIRMED_KEYS: &[KeyBinding] = &[
+/// Same as [`DEVICES_ADDED_KEYS`] but without the Users entry keys: with
+/// no users on the added device the Users sub-panel is not reachable, so
+/// Right/Enter are not offered (the device row keeps its own actions,
+/// including 'a' add user and 's' sync — the sync then reports that no
+/// user is known on the device yet).
+static DEVICES_ADDED_NO_USERS_KEYS: &[KeyBinding] = &[
+    KeyBinding::internal(Esc, "Esc", "back"),
+    KeyBinding::internal(Left, "Left", "back"),
+    KeyBinding::internal(Up, "Up", "select"),
+    KeyBinding::internal(Down, "Down", "select"),
+    KeyBinding::new(Char('d'), "d", "delete", Effect::Action(Action::DeleteSelected)),
+    KeyBinding::new(Char('s'), "s", "sync device", Effect::Action(Action::Sync)),
+    KeyBinding::new(Char('a'), "a", "add user", Effect::Action(Action::AddTempUser)),
+];
+
+/// Focused Devices pane with a detected device selected: only
+/// add/ignore make sense on a pending device. 'a' does not add directly:
+/// it arms the fingerprint confirmation question (the device's SSH key
+/// fingerprint is shown and must be confirmed before it is trusted).
+static DEVICES_DETECTED_KEYS: &[KeyBinding] = &[
+    KeyBinding::internal(Esc, "Esc", "back"),
+    KeyBinding::internal(Left, "Left", "back"),
+    KeyBinding::internal(Up, "Up", "select"),
+    KeyBinding::internal(Down, "Down", "select"),
+    KeyBinding::new(Char('a'), "a", "add", Effect::Action(Action::AskAdd)),
+    KeyBinding::new(Char('n'), "n", "ignore", Effect::Action(Action::Ignore)),
+];
+
+/// Focused Users pane of an added device, a user row selected: only
+/// user-specific actions, in two layers — the user layer (`d` set
+/// default, `x` remove user) and, on top, the key layer (`i`/`r`
+/// install/remove key). "Temporary" is not a special kind of user: a
+/// user added with `a` is temporary until confirmed, and a successful
+/// key install confirms it too — so `i`/`r` are offered on every user
+/// row, not only confirmed ones. The global actions live on the main
+/// menu, except sync which is context-scoped: here it syncs every device
+/// but pins the selected user on the selected device. Adding a user is
+/// device-specific (key 'a' on the device row), not a user action.
+static USERS_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Esc, "Esc", "devices"),
     KeyBinding::internal(Left, "Left", "devices"),
     KeyBinding::internal(Up, "Up", "select"),
     KeyBinding::internal(Down, "Down", "select"),
-    KeyBinding::new(Char('s'), "s", "sync", Effect::Action(Action::Sync)),
+    KeyBinding::new(Char('d'), "d", "set default", Effect::Action(Action::SetDefaultUser)),
+    KeyBinding::new(Char('s'), "s", "sync user", Effect::Action(Action::Sync)),
     KeyBinding::new(Char('i'), "i", "install key", Effect::Action(Action::InstallKeyToSelected)),
     KeyBinding::new(Char('r'), "r", "remove key", Effect::Action(Action::RemoveKeyFromSelected)),
-    KeyBinding::new(Char('a'), "a", "add temp user", Effect::Action(Action::AddTempUser)),
+    KeyBinding::new(Char('x'), "x", "remove user", Effect::Action(Action::RemoveUser)),
 ];
 
-static USERS_FULLSCREEN_TEMP_KEYS: &[KeyBinding] = &[
+/// Users pane of the localhost device, a user row selected: only
+/// `d` set default — no install/remove key (connecting to the current
+/// device is nonsense), no remove-user (on localhost you only edit your
+/// own data; the default user is the exception, living in the
+/// device-owned device.json), and no sync: the local device has no
+/// remote, so there is no user@device to sync as — sync is not available
+/// on the current user.
+static USERS_LOCAL_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Esc, "Esc", "devices"),
     KeyBinding::internal(Left, "Left", "devices"),
     KeyBinding::internal(Up, "Up", "select"),
     KeyBinding::internal(Down, "Down", "select"),
-    KeyBinding::new(Char('s'), "s", "sync", Effect::Action(Action::Sync)),
-    KeyBinding::new(Char('a'), "a", "add temp user", Effect::Action(Action::AddTempUser)),
-    KeyBinding::new(Char('x'), "x", "remove temp user", Effect::Action(Action::RemoveTempUser)),
+    KeyBinding::new(Char('d'), "d", "set default", Effect::Action(Action::SetDefaultUser)),
+];
+
+/// Focused Users pane of the localhost device, external row selected
+/// (an incoming connection targeting the current user, listed under the
+/// `── external ──` divider): the only action is revoke — remove the key
+/// from the current user's authorized_keys and delete the connection
+/// file (a local operation on this device; no SSH, connecting to the
+/// current device is nonsense).
+static USERS_EXTERNAL_KEYS: &[KeyBinding] = &[
+    KeyBinding::internal(Esc, "Esc", "devices"),
+    KeyBinding::internal(Left, "Left", "devices"),
+    KeyBinding::internal(Up, "Up", "select"),
+    KeyBinding::internal(Down, "Down", "select"),
+    KeyBinding::new(Char('r'), "r", "revoke", Effect::Action(Action::RevokeIncomingKey)),
 ];
 
 static LOGS_SELECTED_KEYS: &[KeyBinding] = &[
@@ -408,12 +616,12 @@ static LOGS_FULLSCREEN_KEYS: &[KeyBinding] = &[
 pub enum ActivePane {
     /// No pane active - in Main menu
     MainMenu(Pane),
-    /// Detected devices panel
-    Detected(Pane),
-    /// Added devices panel
-    Added(Pane),
-    /// Users sub-panel of the Added panel: the users of the selected
-    /// device. Device+user actions live here, not in the device panel.
+    /// The single devices panel: one list with the local device, the
+    /// added devices and the detected devices (divider rows between).
+    Devices(Pane),
+    /// Users sub-panel of the Devices panel: the users of the selected
+    /// device (local or added). Device+user actions live here, not in the
+    /// device panel.
     Users(Pane),
     /// Logs pane (formerly Activity)
     Logs(Pane),
@@ -423,8 +631,7 @@ impl ActivePane {
     pub fn name(&self) -> &'static str {
         match self {
             ActivePane::MainMenu(pane) => pane.name,
-            ActivePane::Detected(pane) => pane.name,
-            ActivePane::Added(pane) => pane.name,
+            ActivePane::Devices(pane) => pane.name,
             ActivePane::Users(pane) => pane.name,
             ActivePane::Logs(pane) => pane.name,
         }
@@ -445,7 +652,7 @@ pub enum Level {
     Security,
 }
 
-/// One device for the device panels.
+/// One device row of the Devices panel.
 #[derive(Clone)]
 pub struct UiDevice {
     /// SSH public key: identifies the row for per-device messages.
@@ -453,6 +660,15 @@ pub struct UiDevice {
     pub name: String,
     pub ip: Option<String>,
     pub port: u16,
+    /// Which section of the Devices pane the row belongs to (local,
+    /// added, detected) — decides the divider rows and the action keys.
+    pub section: DeviceSection,
+    /// Whether the device is in the shared configuration (its
+    /// `device.json` is present in the git layer). Only meaningful for
+    /// the local row, where it drives the divider label
+    /// `── localhost (added|not added) ──` and the add/remove keys;
+    /// always true for added rows, false for detected ones.
+    pub in_shared_config: bool,
 }
 
 /// Status of a user on the selected device, shown in the Users panel.
@@ -467,6 +683,10 @@ pub enum UserStatus {
     /// Confirmed, and the local user has an SSH key installed towards
     /// this user (connection file in the local device's connections/).
     KeyInstalled,
+    /// An incoming connection of the localhost device (an external row
+    /// under the `── external ──` divider): a key another device's user
+    /// installed towards the current user; revocable locally.
+    IncomingKey,
 }
 
 /// One user of the selected device, for the Users panel.
@@ -474,6 +694,23 @@ pub enum UserStatus {
 pub struct UiUser {
     pub name: String,
     pub status: UserStatus,
+    /// Whether the user is in the shared configuration (its file is
+    /// present in the git layer): the Users pane's super-state, shown as
+    /// the `── added ──` / `── not added ──` group dividers.
+    pub added: bool,
+    /// Pinned first row of the Users pane — the current user on the
+    /// localhost device, always shown under its own
+    /// `── current user (added|not added) ──` divider.
+    pub pinned: bool,
+    /// The device's default user (at most one per device, declared as
+    /// `default_user` in the device's `device.json`): pinned as the very
+    /// first row of the Users pane, under its own `── default ──` divider.
+    pub is_default: bool,
+    /// Set on an external row (localhost Users pane, `── external ──`
+    /// group): the incoming connection targeting the current user.
+    /// `name` is then the source `user@device`. Carries everything the
+    /// revoke action needs (public key, connection id, file name).
+    pub incoming: Option<crate::config::connection::Connection>,
 }
 
 impl UiUser {
@@ -483,6 +720,7 @@ impl UiUser {
             UserStatus::Temporary => "temporary — to confirm",
             UserStatus::Confirmed => "confirmed",
             UserStatus::KeyInstalled => "SSH key installed",
+            UserStatus::IncomingKey => "incoming key",
         }
     }
 }
@@ -494,8 +732,16 @@ pub enum Question {
     /// Nothing pending: only global keys.
     Idle(QuestionDef),
     /// Add the front of the pending queue (plain mode only: the
-    /// full-screen ui adds devices from the Detected panel instead).
-    AddDevice(QuestionDef, String, String), // name, ip
+    /// full-screen ui adds devices from the Devices panel instead).
+    /// Carries the device's SSH public key fingerprint: it is shown with
+    /// the question and must be explicitly confirmed before the device
+    /// is trusted and written to the config.
+    AddDevice(QuestionDef, String, String, String), // name, ip, fingerprint
+    /// Confirm the SSH public key fingerprint of the detected device
+    /// selected in the Devices panel (full-screen ui, armed by key 'a' on
+    /// the detected row): 'y' adds the device, 'n' ignores it — no silent
+    /// acceptance of the presented key.
+    ConfirmDeviceKey(QuestionDef, String, String, String), // name, ip, fingerprint
     TrustKey(QuestionDef, String), // name
     Rename(QuestionDef, String, String), // name, suggested
     Delete(QuestionDef, String), // name
@@ -505,22 +751,32 @@ pub enum Question {
     /// Install the 'regroup-cd' shell function (key 'c') into `file`
     /// (~/.zshrc or ~/.bashrc), replacing any existing definition.
     SetupCd(QuestionDef, String), // file
-    /// Type the name of a temporary user for `device` (Users panel, key 'a').
-    /// The input is handled like the rename question.
+    /// Type the name of a user to add on `device` (key 'a' on the
+    /// device row). The user is temporary (tmp/ overlay) until a sync
+    /// or a successful key install confirms it. The input is handled
+    /// like the rename question.
     AddTempUser(QuestionDef, String), // device
+    /// After a user name was entered (standard add-user flow, auto-opened
+    /// right after adding a detected device, or started from the Users
+    /// panel): install an SSH key to `user@device`? 'y' runs the remote
+    /// `receive-install-key`, 'n' the remote `receive-add-local` — XOR,
+    /// exactly one remote call. A device-scoped git sync follows.
+    InstallKey(QuestionDef, String, String), // device, user
 }
 
 impl Question {
     pub fn def(&self) -> &QuestionDef {
         match self {
             Question::Idle(def) => def,
-            Question::AddDevice(def, _, _) => def,
+            Question::AddDevice(def, _, _, _) => def,
+            Question::ConfirmDeviceKey(def, _, _, _) => def,
             Question::TrustKey(def, _) => def,
             Question::Rename(def, _, _) => def,
             Question::Delete(def, _) => def,
             Question::Wipe(def, _) => def,
             Question::SetupCd(def, _) => def,
             Question::AddTempUser(def, _) => def,
+            Question::InstallKey(def, _, _) => def,
         }
     }
 }
@@ -530,10 +786,23 @@ impl Question {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Action {
     Quit,
+    /// Sync git, scoped by where the key was pressed: from the main menu,
+    /// every device and every user; on a selected device row, every user of
+    /// that device; on a selected user row, every device but that user on
+    /// the selected device. The handler derives the scope from the current
+    /// pane and selections.
     Sync,
-    /// Add the device selected in the Detected panel.
+    /// Add the detected device selected in the Devices panel — only
+    /// reachable from the fingerprint confirmation question: the device
+    /// is written to the config only after its SSH key fingerprint was
+    /// shown and confirmed.
     Add,
-    /// Ignore the device selected in the Detected panel (for this run).
+    /// Arm the fingerprint confirmation for the detected device selected
+    /// in the Devices panel (key 'a' on a detected row): the confirm
+    /// question shows the device's SSH key fingerprint; the device stays
+    /// in the pending queue until confirmed.
+    AskAdd,
+    /// Ignore the detected device selected in the Devices panel (for this run).
     Ignore,
     /// Add the front of the pending queue (plain mode).
     AddCurrent,
@@ -543,16 +812,12 @@ pub enum Action {
     RejectKey,
     Rename(String),
     SkipRename,
-    /// Enter delete mode (device selection in the Added panel).
+    /// Enter delete mode (device selection in the Devices panel).
     DeleteMode,
-    /// Select previous in Detected panel (Detected pane navigation).
-    PendingSelectPrev,
-    /// Select next in Detected panel (Detected pane navigation).
-    PendingSelectNext,
-    /// Select previous in Added panel (Added pane navigation).
-    AddedSelectPrev,
-    /// Select next in Added panel (Added pane navigation).
-    AddedSelectNext,
+    /// Select previous row in the Devices panel.
+    DevicesSelectPrev,
+    /// Select next row in the Devices panel.
+    DevicesSelectNext,
     SelectPrev,
     SelectNext,
     DeleteConfirm,
@@ -567,11 +832,11 @@ pub enum Action {
     SetupCdCancel,
     /// Enter connections management mode (key 'k').
     ConnectionsMode,
-    /// Install SSH key to the currently selected device in Added pane.
+    /// Install SSH key to the currently selected device in the Devices panel.
     InstallKeyToSelected,
-    /// Remove SSH key from the currently selected device in Added pane.
+    /// Remove SSH key from the currently selected device in the Devices panel.
     RemoveKeyFromSelected,
-    /// Delete the currently selected device in Added pane.
+    /// Delete the currently selected added device in the Devices panel.
     DeleteSelected,
     /// Print the CLI help (plain mode; the full-screen ui shows its help
     /// panel instead, toggled by '?').
@@ -586,17 +851,45 @@ pub enum Action {
     TempUserName(String),
     /// Cancel typing a temporary user name.
     CancelTempUser,
-    /// Remove the selected temporary user (key 'x').
-    RemoveTempUser,
+    /// The add-user flow asks whether to install an SSH key to
+    /// `<user>@<device>`: 'y' runs the remote `receive-install-key`,
+    /// 'n' runs the remote `receive-add-local` (XOR — exactly one remote
+    /// call per add-user flow). A device-scoped git sync follows either
+    /// way.
+    InstallKeyYes,
+    InstallKeyNo,
+    /// Remove the selected user (key 'x' in the Users pane of an added
+    /// device): delete its user file — tmp/ overlay for a temporary
+    /// user, git layer (committed, so the removal propagates) for a
+    /// confirmed one. There is no special "remove temporary user"
+    /// action: temporary is just the not-yet-confirmed state of a user.
+    RemoveUser,
+    /// Revoke the incoming connection of the selected external row
+    /// (key 'r' in the localhost Users pane's `── external ──` group):
+    /// remove the key from the current user's authorized_keys and delete
+    /// the connection file on this device (local operation, committed so
+    /// the revocation propagates on git sync).
+    RevokeIncomingKey,
+    /// Set the selected user as the default user of the selected device
+    /// (key 'd' in the Users panel), replacing the current default:
+    /// exactly one default per device.
+    SetDefaultUser,
+    /// Add the local device to the shared configuration (key 'a' on the
+    /// localhost row when it is not added): create its device file and
+    /// the current user's file in the git layer and commit them.
+    AddLocalToConfig,
+    /// Remove the local device from the shared configuration (key 'd' on
+    /// the localhost row when it is added): delete its directory from the
+    /// git layer and commit the deletion. No ~/.ssh/config block or
+    /// known_hosts entry is touched — the local device has none.
+    RemoveLocalFromConfig,
 }
 
 // Static pane definitions. The keys of a pane are not listed here: they
 // live in the navigation state's binding table (Navigation::bindings).
 pub static MAIN_MENU_PANE: Pane = Pane { name: "Main menu" };
 
-pub static DETECTED_PANE: Pane = Pane { name: "Detected devices" };
-
-pub static ADDED_PANE: Pane = Pane { name: "Added devices" };
+pub static DEVICES_PANE: Pane = Pane { name: "Devices" };
 
 pub static USERS_PANE: Pane = Pane { name: "Users" };
 
@@ -608,12 +901,8 @@ impl ActivePane {
         ActivePane::MainMenu(MAIN_MENU_PANE)
     }
 
-    pub const fn detected() -> Self {
-        ActivePane::Detected(DETECTED_PANE)
-    }
-
-    pub const fn added() -> Self {
-        ActivePane::Added(ADDED_PANE)
+    pub const fn devices() -> Self {
+        ActivePane::Devices(DEVICES_PANE)
     }
 
     pub const fn users() -> Self {
@@ -667,11 +956,37 @@ pub static TRUST_KEY_QUESTION: QuestionDef = QuestionDef {
     ],
 };
 
+/// Fingerprint confirmation of a detected device (full-screen ui, armed
+/// by key 'a' on its detected row): the announced SSH public key
+/// fingerprint is shown and must be explicitly confirmed — 'y' trusts
+/// the key and adds the device, 'n' ignores it. No silent acceptance of
+/// the presented key.
+pub static CONFIRM_DEVICE_KEY_QUESTION: QuestionDef = QuestionDef {
+    title: "Confirm device key",
+    bindings: &[
+        KeyBinding::new(KeyCode::Char('y'), "y", "trust key & add", Effect::Action(Action::Add)),
+        KeyBinding::new(KeyCode::Char('n'), "n", "ignore", Effect::Action(Action::Ignore)),
+    ],
+};
+
 pub static ADD_TEMP_USER_QUESTION: QuestionDef = QuestionDef {
-    title: "Add temporary user",
+    title: "Add user",
     bindings: &[
         KeyBinding::new(KeyCode::Enter, "Enter", "confirm", Effect::SubmitInput),
         KeyBinding::new(KeyCode::Esc, "Esc", "cancel", Effect::Action(Action::CancelTempUser)),
+    ],
+};
+
+/// After a user name was entered in the add-user flow: install an SSH key
+/// to user@device (remote `receive-install-key`, which first runs the
+/// add-local step on the target), or only run the remote
+/// `receive-add-local`? XOR — exactly one remote call, then a
+/// device-scoped git sync.
+pub static INSTALL_KEY_QUESTION: QuestionDef = QuestionDef {
+    title: "Install SSH key",
+    bindings: &[
+        KeyBinding::new(KeyCode::Char('y'), "y", "yes, install a key", Effect::Action(Action::InstallKeyYes)),
+        KeyBinding::new(KeyCode::Char('n'), "n", "no key — just share the device", Effect::Action(Action::InstallKeyNo)),
     ],
 };
 
@@ -717,8 +1032,12 @@ impl Question {
         Question::Idle(IDLE_QUESTION)
     }
 
-    pub fn add_device(name: String, ip: String) -> Self {
-        Question::AddDevice(ADD_DEVICE_QUESTION, name, ip)
+    pub fn add_device(name: String, ip: String, fingerprint: String) -> Self {
+        Question::AddDevice(ADD_DEVICE_QUESTION, name, ip, fingerprint)
+    }
+
+    pub fn confirm_device_key(name: String, ip: String, fingerprint: String) -> Self {
+        Question::ConfirmDeviceKey(CONFIRM_DEVICE_KEY_QUESTION, name, ip, fingerprint)
     }
 
     pub fn trust_key(name: String) -> Self {
@@ -744,6 +1063,10 @@ impl Question {
     pub fn add_temp_user(device: String) -> Self {
         Question::AddTempUser(ADD_TEMP_USER_QUESTION, device)
     }
+
+    pub fn install_key(device: String, user: String) -> Self {
+        Question::InstallKey(INSTALL_KEY_QUESTION, device, user)
+    }
 }
 
 
@@ -757,81 +1080,91 @@ mod navigation_tests {
     }
 
     #[test]
-    fn detected_panel_left_goes_deeper_right_rewinds() {
+    fn devices_panel_has_no_fullscreen_mode_anymore() {
         let center = Navigation::overview();
-        let selected = center.handle_key(Left, false);
-        assert_eq!(selected, nav(NavFocus::Detected, Some(NavDepth::Selected)));
-        let fullscreen = selected.handle_key(Left, false);
-        assert_eq!(fullscreen, nav(NavFocus::Detected, Some(NavDepth::Fullscreen)));
-        let back_to_selected = fullscreen.handle_key(Right, false);
-        assert_eq!(back_to_selected, nav(NavFocus::Detected, Some(NavDepth::Selected)));
-        let back_to_center = back_to_selected.handle_key(Right, false);
-        assert_eq!(back_to_center, Navigation::overview());
+        // Up focuses the Devices panel (it is above the center); the row
+        // list is active right away — there is no fullscreen step.
+        let focused = center.handle_key(Up, None, false);
+        assert_eq!(focused, nav(NavFocus::Devices, Some(NavDepth::Selected)));
+        assert_eq!(focused.handle_key(Up, None, false), focused);
+        assert_eq!(focused.handle_key(Down, None, false), focused);
+        assert_eq!(focused.list_nav_action(Up), Some(Action::DevicesSelectPrev));
+        assert_eq!(focused.list_nav_action(Down), Some(Action::DevicesSelectNext));
+        // Left/Esc go back to the overview (Up/Down are consumed by the list).
+        assert_eq!(focused.handle_key(Left, None, false), center);
+        assert_eq!(focused.handle_key(Esc, None, false), center);
+        // Right also focuses the Devices panel from the overview; Left does not.
+        assert_eq!(center.handle_key(Left, None, false), center);
+        assert_eq!(center.handle_key(Right, None, false), focused);
     }
 
     #[test]
-    fn added_panel_right_goes_deeper_left_rewinds() {
-        let selected = Navigation::overview().handle_key(Right, false);
-        assert_eq!(selected, nav(NavFocus::Added, Some(NavDepth::Selected)));
-        let fullscreen = selected.handle_key(Right, false);
-        assert_eq!(fullscreen, nav(NavFocus::Added, Some(NavDepth::Fullscreen)));
-        let back_to_selected = fullscreen.handle_key(Left, false);
-        assert_eq!(back_to_selected, nav(NavFocus::Added, Some(NavDepth::Selected)));
-        let back_to_center = back_to_selected.handle_key(Left, false);
-        assert_eq!(back_to_center, Navigation::overview());
+    fn users_entry_from_local_and_added_rows_only() {
+        let focused = nav(NavFocus::Devices, Some(NavDepth::Selected));
+        // The local row and an added device row: Right/Enter open the
+        // Users sub-panel when the device has users.
+        for section in [Some(DeviceSection::Local), Some(DeviceSection::Added)] {
+            for key in [Enter, Right] {
+                assert_eq!(
+                    focused.handle_key(key, section, true),
+                    nav(NavFocus::Users, Some(NavDepth::Selected))
+                );
+            }
+        }
+        // On a detected row (no users yet) or with no selection, Right/Enter do nothing.
+        for section in [Some(DeviceSection::Detected), None] {
+            assert_eq!(focused.handle_key(Enter, section, true), focused);
+            assert_eq!(focused.handle_key(Right, section, true), focused);
+        }
+        let users = nav(NavFocus::Users, Some(NavDepth::Selected));
+        assert_eq!(users.handle_key(Left, None, true), focused);
+        assert_eq!(users.handle_key(Esc, None, true), focused);
+        assert_eq!(users.list_nav_action(Down), Some(Action::UsersSelectNext));
     }
 
     #[test]
-    fn users_entry_is_never_skipped_even_with_no_users() {
-        let fullscreen = nav(NavFocus::Added, Some(NavDepth::Fullscreen));
-        assert_eq!(
-            fullscreen.handle_key(Right, false),
-            nav(NavFocus::Users, Some(NavDepth::Fullscreen))
-        );
-        assert_eq!(
-            fullscreen.handle_key(Enter, false),
-            nav(NavFocus::Users, Some(NavDepth::Fullscreen))
-        );
-        let users = nav(NavFocus::Users, Some(NavDepth::Fullscreen));
-        assert_eq!(
-            users.handle_key(Left, false),
-            nav(NavFocus::Added, Some(NavDepth::Fullscreen))
-        );
-        assert_eq!(
-            users.handle_key(Esc, false),
-            nav(NavFocus::Added, Some(NavDepth::Fullscreen))
-        );
+    fn users_entry_is_blocked_when_the_device_has_no_users() {
+        let focused = nav(NavFocus::Devices, Some(NavDepth::Selected));
+        // With no users on the selected device, the Users pane is not
+        // reachable: Right/Enter do nothing on the local or an added row.
+        for section in [Some(DeviceSection::Local), Some(DeviceSection::Added)] {
+            for key in [Enter, Right] {
+                assert_eq!(focused.handle_key(key, section, false), focused);
+            }
+        }
     }
 
     #[test]
     fn logs_down_goes_deeper_up_rewinds() {
-        let selected = Navigation::overview().handle_key(Down, false);
+        let selected = Navigation::overview().handle_key(Down, None, false);
         assert_eq!(selected, nav(NavFocus::Logs, Some(NavDepth::Selected)));
-        let fullscreen = selected.handle_key(Down, false);
+        let fullscreen = selected.handle_key(Down, None, false);
         assert_eq!(fullscreen, nav(NavFocus::Logs, Some(NavDepth::Fullscreen)));
         // Fullscreen logs: Up/Down scroll the content, only Esc exits.
-        assert_eq!(fullscreen.handle_key(Up, false), fullscreen);
+        assert_eq!(fullscreen.handle_key(Up, None, false), fullscreen);
         assert_eq!(
-            fullscreen.handle_key(Esc, false),
+            fullscreen.handle_key(Esc, None, false),
             nav(NavFocus::Logs, Some(NavDepth::Selected))
         );
-        let back_to_center = selected.handle_key(Up, false);
+        let back_to_center = selected.handle_key(Up, None, false);
         assert_eq!(back_to_center, Navigation::overview());
     }
 
     #[test]
     fn right_does_not_zoom_the_logs_panel() {
         let selected = nav(NavFocus::Logs, Some(NavDepth::Selected));
-        assert_eq!(selected.handle_key(Right, false), selected);
+        assert_eq!(selected.handle_key(Right, None, false), selected);
     }
 
     #[test]
-    fn list_navigation_only_in_fullscreen() {
-        let selected = nav(NavFocus::Added, Some(NavDepth::Selected));
-        assert_eq!(selected.list_nav_action(Up), None);
-        let fullscreen = nav(NavFocus::Added, Some(NavDepth::Fullscreen));
-        assert_eq!(fullscreen.list_nav_action(Up), Some(Action::AddedSelectPrev));
-        assert_eq!(fullscreen.list_nav_action(Down), Some(Action::AddedSelectNext));
+    fn list_navigation_only_when_a_list_pane_is_focused() {
+        // At the overview, no list is active.
+        assert_eq!(Navigation::overview().list_nav_action(Up), None);
+        // A focused list pane navigates with Up/Down at any depth.
+        let focused = nav(NavFocus::Devices, Some(NavDepth::Selected));
+        assert_eq!(focused.list_nav_action(Up), Some(Action::DevicesSelectPrev));
+        assert_eq!(focused.list_nav_action(Down), Some(Action::DevicesSelectNext));
+        // The Logs pane is not a row list.
         let logs = nav(NavFocus::Logs, Some(NavDepth::Fullscreen));
         assert_eq!(logs.list_nav_action(Up), None);
     }

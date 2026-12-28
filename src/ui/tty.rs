@@ -10,16 +10,19 @@ use std::time::{Duration, Instant};
 
 use crossterm::event::{self, Event, KeyCode, KeyEvent, KeyEventKind};
 use ratatui::layout::{Constraint, Layout};
+use ratatui::style::{Color, Style, Stylize};
+use ratatui::widgets::BorderType;
 use ratatui::DefaultTerminal;
 
 use super::keys::{resolve, Context, KeyResolution};
 use super::render::{
     count_wrapped_lines, help_hint_text, idle_hint_text, key_label, modal_hint_text,
-    render_all_panes, render_help, render_question, KeyFlash, QuestionCtx, RowFlash,
+    render_all_panes, render_help, render_log, render_question, split_log_strip, KeyFlash,
+    QuestionCtx, RowFlash,
 };
 use super::types::{
-    bindings_hint_text, ActivePane, Action, NavFocus, Navigation, Question, UiDevice, UiEvent,
-    UiUser, UserStatus,
+    bindings_hint_text, ActivePane, Action, DeviceSection, NavFocus, Navigation, PaneKeyCtx,
+    Question, UiDevice, UiEvent, UiUser,
 };
 
 /// Calculate the height needed for the question block based on its content.
@@ -51,12 +54,23 @@ fn calculate_question_height(question: &Question, ctx: &QuestionCtx, width: u16)
             (status_line, idle_hint_text(Context::Pane {
                 focus: ctx.navigation.focus,
                 depth: ctx.navigation.depth,
-                confirmed_user: ctx.confirmed_user,
+                keys_ctx: PaneKeyCtx {
+                    selected_section: ctx.selected_section,
+                    local_in_config: ctx.local_in_config,
+                    user_external: ctx.selected_user_external,
+                    has_users: ctx.has_users,
+                },
             }))
         }
-        Question::AddDevice(def, name, ip) => {
+        Question::AddDevice(def, name, ip, fingerprint) => {
             (
-                format!("Add {name} ({ip}) to config?"),
+                format!("Add {name} ({ip}) to config? SSH key fingerprint: {fingerprint} — confirm to trust this key"),
+                modal_hint_text(def),
+            )
+        }
+        Question::ConfirmDeviceKey(def, name, ip, fingerprint) => {
+            (
+                format!("Trust {name} ({ip})? SSH key fingerprint: {fingerprint} — confirm to add the device"),
                 modal_hint_text(def),
             )
         }
@@ -81,13 +95,19 @@ fn calculate_question_height(question: &Question, ctx: &QuestionCtx, width: u16)
         Question::AddTempUser(def, device) => {
             // Input line handled like the rename question
             let question_line = format!(
-                "Temporary user on {device} (kept in tmp/) — {}",
+                "Add user on {device} (kept in tmp/ until a sync or a key install confirms it) — {}",
                 bindings_hint_text(def.bindings)
             );
             let input_line = format!("> {}", ctx.input);
             let lines = count_wrapped_lines(&question_line, content_width, false)
                 + count_wrapped_lines(&input_line, content_width, false);
             return (2 + lines as u16).clamp(3, 10);
+        }
+        Question::InstallKey(def, device, user) => {
+            (
+                format!("Install an SSH key to {user}@{device}? (the device is synced either way)"),
+                modal_hint_text(def),
+            )
         }
         Question::Delete(def, name) => {
             (
@@ -135,17 +155,15 @@ pub struct TtyUi {
     pub question: Question,
     /// Text typed for the rename question.
     pub input: String,
-    /// Devices announced but not accepted yet (Detected panel).
-    pub detected: Vec<UiDevice>,
-    /// Devices in the configuration (Added panel).
-    pub added: Vec<UiDevice>,
-    /// Row of the Detected panel highlighted by the selection (passed from state).
-    pub detected_selected: Option<usize>,
-    /// Row of the Added panel highlighted by the selection (passed from state).
-    pub added_selected: Option<usize>,
-    /// Row of the Added panel highlighted in delete mode (passed from state).
+    /// Rows of the Devices panel, in display order: the local device,
+    /// then the added devices, then the detected devices.
+    pub devices: Vec<UiDevice>,
+    /// Row of the Devices panel highlighted by the selection (passed from state).
+    pub devices_selected: Option<usize>,
+    /// Row of the Devices panel highlighted in delete mode (passed from state).
     pub delete_selected: Option<usize>,
-    /// Users of the device selected in the Added panel (Users panel).
+    /// Users of the device selected in the Devices panel, local or added
+    /// (Users panel).
     pub users: Vec<UiUser>,
     /// Row of the Users panel highlighted by the selection (passed from state).
     pub users_selected: Option<usize>,
@@ -249,14 +267,12 @@ impl TtyUi {
         // Keep only recent pulses of devices that are still displayed.
         let now = Instant::now();
         self.pulses.retain(|key, t| {
-            (self.detected.iter().any(|d| d.key == *key)
-                || self.added.iter().any(|d| d.key == *key))
+            self.devices.iter().any(|d| d.key == *key)
                 && now.duration_since(*t) < Duration::from_millis(super::logging::PULSE_MS)
         });
         // Keep only recent flashes of devices that are still displayed.
         self.flashes.retain(|key, f| {
-            (self.detected.iter().any(|d| d.key == *key)
-                || self.added.iter().any(|d| d.key == *key))
+            self.devices.iter().any(|d| d.key == *key)
                 && now.duration_since(f.start) < Duration::from_secs(60)
         });
     }
@@ -298,10 +314,22 @@ impl TtyUi {
             return Some(Action::Quit);
         }
 
-        let confirmed_user = self
+        // Whether the selected Users row is an external row (an incoming
+        // connection of the localhost device) drives the revoke key.
+        let user_external = self
             .users_selected
             .and_then(|i| self.users.get(i))
-            .is_some_and(|u| u.status != UserStatus::Temporary);
+            .is_some_and(|u| u.incoming.is_some());
+        // The section of the selected Devices row drives which action
+        // keys the fullscreen Devices pane offers; for the local row its
+        // shared-config membership drives add vs remove.
+        let selected_device = self
+            .devices_selected
+            .and_then(|i| self.devices.get(i));
+        let selected_section = selected_device.map(|d| d.section);
+        let local_in_config = selected_device
+            .map(|d| d.in_shared_config)
+            .unwrap_or(false);
         let ctx = if self.show_help {
             Context::Help
         } else {
@@ -312,7 +340,14 @@ impl TtyUi {
                 Context::Pane {
                     focus: self.navigation.focus,
                     depth: self.navigation.depth,
-                    confirmed_user,
+                    keys_ctx: PaneKeyCtx {
+                        selected_section,
+                        local_in_config,
+                        user_external,
+                        // The Users entry keys are only offered when the
+                        // selected device has at least one user.
+                        has_users: !self.users.is_empty(),
+                    },
                 }
             } else {
                 Context::Modal(def)
@@ -359,7 +394,9 @@ impl TtyUi {
                 KeyCode::Down => self.help_scroll = self.help_scroll.saturating_sub(1),
                 KeyCode::PageUp => self.help_scroll = self.help_scroll.saturating_add(10),
                 KeyCode::PageDown => self.help_scroll = self.help_scroll.saturating_sub(10),
-                KeyCode::Esc | KeyCode::Char('?') | KeyCode::Char('q') => {
+                // Esc is the only key that closes the help panel (the
+                // only "close" binding in HELP_BINDINGS); '?' opens it.
+                KeyCode::Esc => {
                     self.show_help = false;
                     self.help_scroll = 0;
                 }
@@ -380,9 +417,16 @@ impl TtyUi {
             return None;
         }
 
-        // Navigation state machine (arrows, Enter, Esc).
+        // Navigation state machine (arrows, Enter, Esc). The selected
+        // Devices row's section decides whether Right/Enter from the
+        // fullscreen Devices pane open the Users sub-panel — and with no
+        // users on the selected device, the Users pane is not reachable.
+        let selected_section = self
+            .devices_selected
+            .and_then(|i| self.devices.get(i))
+            .map(|d| d.section);
         let has_users = !self.users.is_empty();
-        let new_nav = self.navigation.handle_key(code, has_users);
+        let new_nav = self.navigation.handle_key(code, selected_section, has_users);
         if new_nav != self.navigation {
             let old_focus = self.navigation.focus;
             self.navigation = new_nav;
@@ -391,24 +435,16 @@ impl TtyUi {
             // Clear selections when switching focus
             if new_nav.focus != old_focus {
                 match new_nav.focus {
-                    NavFocus::Detected => {
-                        self.added_selected = None;
+                    NavFocus::Devices => {
                         self.users_selected = None;
                     }
-                    NavFocus::Added => {
-                        self.detected_selected = None;
-                        self.users_selected = None;
-                    }
-                    NavFocus::Users => {
-                        self.detected_selected = None;
-                    }
+                    NavFocus::Users => {}
                     NavFocus::Logs => {
-                        self.detected_selected = None;
-                        self.added_selected = None;
+                        self.devices_selected = None;
+                        self.users_selected = None;
                     }
                     NavFocus::Center => {
-                        self.detected_selected = None;
-                        self.added_selected = None;
+                        self.devices_selected = None;
                         self.users_selected = None;
                     }
                 }
@@ -463,10 +499,8 @@ impl TtyUi {
             log_scroll,
             question,
             input,
-            detected,
-            added,
-            detected_selected,
-            added_selected,
+            devices,
+            devices_selected,
             users,
             users_selected,
             show_help,
@@ -478,19 +512,38 @@ impl TtyUi {
             key_flash,
             ..
         } = self;
+        // The log pane always shows the tail (newest lines at the bottom);
+        // only an explicitly scrolled fullscreen Logs pane shifts the view.
+        let log_scroll = if matches!(*active_pane, ActivePane::Logs(_)) {
+            *log_scroll
+        } else {
+            0
+        };
         let mut cursor = None;
         terminal.draw(|frame| {
             // Calculate the height needed for the question block
-            let confirmed_user = users_selected
+            let selected_user_external = users_selected
                 .and_then(|i| users.get(i))
-                .is_some_and(|u| u.status != UserStatus::Temporary);
+                .is_some_and(|u| u.incoming.is_some());
+            let selected_device = devices_selected
+                .and_then(|i| devices.get(i));
+            let selected_section = selected_device.map(|d| d.section);
+            let local_in_config = selected_device
+                .map(|d| d.in_shared_config)
+                .unwrap_or(false);
             let question_ctx = QuestionCtx {
                 input,
-                pending: detected.len(),
+                pending: devices
+                    .iter()
+                    .filter(|d| d.section == DeviceSection::Detected)
+                    .count(),
                 help: *show_help,
                 active_pane: *active_pane,
                 navigation: *navigation,
-                confirmed_user,
+                selected_user_external,
+                selected_section,
+                local_in_config,
+                has_users: !users.is_empty(),
                 key_flash: key_flash.as_ref(),
             };
             let question_height = calculate_question_height(question, &question_ctx, frame.area().width);
@@ -510,19 +563,34 @@ impl TtyUi {
                 let help_scroll_bounded = (*help_scroll).min(max_scroll);
                 render_help(frame, main_area, help_scroll_bounded);
             } else {
-                // Always show all three panes (Detected, Added, Logs)
-                // The active pane has a bold border
+                // The Logs pane is a small strip at the bottom of the main
+                // area, always visible (like the question block below the
+                // main area) — so the Devices pane is always big and needs
+                // no fullscreen mode. Only the fullscreen Logs pane fills
+                // the whole main area.
+                let (pane_area, logs_strip) = if matches!(*active_pane, ActivePane::Logs(_)) {
+                    (main_area, None)
+                } else {
+                    split_log_strip(main_area)
+                };
+                if let Some(logs_area) = logs_strip {
+                    let logs_focus = matches!(navigation.focus, NavFocus::Logs);
+                    let (border_style, border_type) = if logs_focus {
+                        (Style::new().fg(Color::Cyan).bold(), BorderType::Double)
+                    } else {
+                        (Style::new().fg(Color::Cyan), BorderType::Plain)
+                    };
+                    render_log(frame, logs_area, log, log_scroll, border_style, border_type);
+                }
                 render_all_panes(
                     frame,
-                    main_area,
+                    pane_area,
                     *active_pane,
                     navigation.focus,
-                    detected,
-                    *detected_selected,
-                    added,
-                    *added_selected,
+                    devices,
+                    *devices_selected,
                     log,
-                    *log_scroll,
+                    log_scroll,
                     flashes,
                     pulses,
                     users,
@@ -557,7 +625,10 @@ mod tests {
                 focus: NavFocus::Center,
                 depth: None,
             },
-            confirmed_user: false,
+            selected_user_external: false,
+            selected_section: None,
+            local_in_config: false,
+            has_users: false,
             key_flash: None,
         }
     }
@@ -578,10 +649,15 @@ mod tests {
     #[test]
     fn text_question_height_counts_a_wrapped_input_line() {
         let q = Question::add_temp_user("dev".to_string());
-        // At width 80 (content 78) the question fits on one line but a
-        // 100-char input wraps, so the block is taller than the minimum.
+        // At width 80 (content 78) the question line and a 100-char input
+        // each wrap, so the block is taller than the minimum.
         let input = "x".repeat(100);
         let h = calculate_question_height(&q, &ctx(&input), 80);
+        assert_eq!(h, 2 + 2 + 2);
+        // Wide enough for the question on one line: only a longer input
+        // wraps (130 chars + "> " > 118 content width).
+        let long_input = "x".repeat(130);
+        let h = calculate_question_height(&q, &ctx(&long_input), 120);
         assert_eq!(h, 2 + 1 + 2);
     }
 

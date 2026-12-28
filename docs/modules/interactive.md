@@ -122,6 +122,10 @@ pub struct InteractiveState {
     pub temp_users: HashMap<String, String>,
     pub users_selected: Option<String>,
     pub temp_user_pending: Option<String>,
+    // (device, user) waiting for the "install key?" answer that closes
+    // the add-user flow (remote receive-add-local XOR receive-install-key,
+    // then a device-scoped sync)
+    pub install_key_pending: Option<(String, String)>,
     
     // Settings
     pub new_count: usize,
@@ -152,23 +156,24 @@ Determines what question to display based on the current state:
 - Delete selection → Delete confirmation
 - Rename state → Rename prompt
 - Rotation pending → Trust key prompt
+- Fingerprint confirmation armed → Confirm device key prompt (shows the
+  device's SSH public key fingerprint)
 - Install/remove key mode → Key management questions
-- Plain mode with pending devices → Add device prompt
+- Plain mode with pending devices → Add device prompt (shows the key
+  fingerprint)
 - Default → Idle
 
-### `detected_view()`
+### `devices_view(ctx)`
 
-Returns devices to show in the Detected panel:
-- Pending devices (announced but not accepted)
-- Sorted by name
-- With SSH public key as identifier
+Returns the rows of the Devices panel, in display order:
+- The local device first (name, IP, SSH port from the context)
+- Then the added devices: known devices from configuration, with their
+  last known IP from state, sorted by name
+- Then the detected devices: pending devices (announced but not
+  accepted), sorted by name, with SSH public key as identifier
 
-### `added_view()`
-
-Returns devices to show in the Added panel:
-- Known devices from configuration
-- With last known IP from state
-- Sorted by name
+Each row carries its section (`Local` / `Added` / `Detected`); the pane
+renders a divider row between sections.
 
 ## Action Handling
 
@@ -179,9 +184,11 @@ Returns devices to show in the Added panel:
 | Action | Behavior |
 |--------|----------|
 | `Quit` | Return true to exit loop |
-| `Sync` | Run `ops::sync::sync_git()` and reload state |
-| `Add` | Accept selected device from Detected panel |
-| `Ignore` | Reject selected device from Detected panel |
+| `Sync` | Run `ops::sync::sync_git()` with the scope derived from the current pane and selections (main menu: `All`; Devices pane, added row: `Device`; Users pane: `User`), then reload state |
+| `AskAdd` | Arm the SSH key fingerprint confirmation for the detected device selected in the Devices panel (key `a` on a detected row) |
+| `Add` | Accept the detected device whose fingerprint was confirmed (only reachable from the confirm question's `y`) |
+| `Ignore` | Reject the detected device selected in the Devices panel |
+| `DevicesSelectPrev/Next` | Move the selection in the Devices panel (local → added → detected rows) |
 | `AddCurrent` | Accept front of pending queue (plain mode) |
 | `SkipCurrent` | Reject front of pending queue (plain mode) |
 
@@ -234,14 +241,23 @@ Returns devices to show in the Added panel:
 
 ### Adding Devices
 
-1. User selects device from Detected panel or accepts front of queue
-2. Check if name is already taken
+1. When a new device's beacon is queued, its SSH public key fingerprint
+   (SHA256, computed with `ssh-keygen -lf`) is computed once and shown in
+   the detection log
+2. Full-screen ui: the user selects the detected row and presses `a`
+   (`AskAdd`) — this arms a confirmation question showing the device's
+   name, IP and SSH key fingerprint; only its `y` (`Add`) proceeds.
+   Plain mode: the add prompt itself shows the fingerprint and `y`
+   confirms it. No silent acceptance of the presented key.
+3. Check if name is already taken
    - If yes: prompt for new name (rename_state)
    - If no: proceed to add
-3. Add device to configuration via `ops::devices::add_device_to_config()`
-4. Pin the signing key
-5. Add to known_keys and key_to_device maps
-6. Record IP in known_ip
+4. Add device to configuration via `ops::devices::add_device_to_config()`
+   (which re-verifies the host key at the announced IP before writing)
+5. Pin the signing key
+6. Add to known_keys and key_to_device maps — the device's row moves from
+   the detected section to the added section of the Devices panel
+7. Record IP in known_ip
 
 ### Ignoring Devices
 
@@ -251,10 +267,11 @@ Returns devices to show in the Added panel:
 
 ### Deleting Devices
 
-1. User selects device from Added panel (device action), or device+user
-   actions go through the Users sub-panel (directional `Right` past the
-   fullscreen Added panel) with a user selected
-2. Confirm deletion
+1. User selects an added row in the Devices panel (device action, key `d`),
+   or device+user actions go through the Users sub-panel (directional
+   `Right`/`Enter` from the focused Devices panel with an added row
+   selected) with a user selected
+2. Confirm deletion (plain mode)
 3. Remove the device's files through the proxy (both the `git/` and `tmp/` layers)
 4. Remove SSH config Host block
 5. Remove git remote
@@ -281,11 +298,22 @@ Returns devices to show in the Added panel:
 
 ## Git Sync
 
-`ops::sync::sync_git()`:
-- Pulls from all configured remotes
-- Pushes to all configured remotes
-- Logs the result of each pull/push (see [Logging policy](../logging.md))
-- Reloads state after pull to include new devices
+`ops::sync::sync_git(home, temp_users, scope)` — the scope comes from
+`InteractiveState::sync_scope()`:
+
+- Main menu (and plain mode): `SyncScope::All` — every device, every user
+- Devices pane, added row selected: `SyncScope::Device(name)` — every user
+  of that device
+- Users pane of an added device: `SyncScope::User { device, user }` —
+  every device and user, except the selected device, synced as the
+  selected user only. Not offered on the local device's Users pane: the
+  local device has no remote, so sync is unavailable on the current user
+
+Each in-scope `user@device` pair is pulled from and pushed to through its
+own git URL, so each may prompt for its own password. The named remotes
+(one per device, primary user) are still configured for housekeeping. The
+result of each pull/push is logged (see [Logging policy](../logging.md)),
+and the state is reloaded after the pull to include new devices.
 
 ## Dry Run Mode
 
