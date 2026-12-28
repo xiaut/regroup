@@ -18,6 +18,7 @@ Reads merge the layers as `git/ ∪ (tmp/ − git/)`: on overlap `git/` wins and
 ```
 config/
 ├── mod.rs          # Device/Conf types, storage constants, path helpers
+├── proxy.rs        # git/ + tmp/ merged reads, lazy purge, deletes in both layers
 ├── loading.rs      # load_config(): ensure repo, scan devices/ through the proxy; the
 │                   #   local device is NEVER added implicitly — it joins the shared
 │                   #   config only via an explicit add (TUI 'a' on the localhost row,
@@ -25,6 +26,7 @@ config/
 ├── device.rs       # device file (device.json) load/save, incl. the optional default_user field + validation tests
 ├── connection.rs   # connection files: naming rule, ownership enforcement, loader
 ├── users.rs        # users/<user>.json: one file per known user
+├── name.rs         # validated device-name newtype
 ├── settings.rs     # local settings.json at ~/.regroup-config/ (udp_port, wait_secs; not synced)
 ├── validation.rs   # Device sanity checks (localhost, empty keys, ...)
 └── json_helpers.rs # Internal JSON parsing helpers
