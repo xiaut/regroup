@@ -78,12 +78,6 @@ impl PlainUi {
                     hints.join("/")
                 )
             }
-            Question::TrustKey(def, name) => {
-                let hints: Vec<String> = def.bindings.iter()
-                    .map(|b| format!("{}", b.label))
-                    .collect();
-                format!("Trust the new signing key for {name}? [{}]:", hints.join("/"))
-            }
             Question::Rename(_, name, suggested) => {
                 format!("New name for {name} (empty = {suggested}):")
             }
@@ -176,7 +170,6 @@ impl PlainUi {
             // Default answer is "ignore": the presented key is never
             // accepted silently.
             Question::ConfirmDeviceKey(..) => Some(Action::Ignore),
-            Question::TrustKey(..) => Some(Action::RejectKey),
             Question::Delete(..) => Some(Action::DeleteCancel),
             Question::Wipe(..) => Some(Action::WipeCancel),
             Question::SetupCd(..) => Some(Action::SetupCdCancel),
