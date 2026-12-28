@@ -97,7 +97,13 @@ per-user sync targets (no named remote) are reached:
 ```rust
 pub fn git_pull_remote(repo_path: &Path, remote_name: &str) -> io::Result<()>
 pub fn git_push_remote(repo_path: &Path, remote_name: &str) -> io::Result<()>
+pub fn remote_has_main(repo_path: &Path, remote_name: &str) -> io::Result<bool>
 ```
+
+A pull from a remote that has no `main` ref yet (a fresh, commit-less
+repository — the normal first contact with a device that was never
+explicitly added to the shared config) is not an error: it is logged and
+skipped, and the push creates the branch.
 
 ### `sync_with_targets()`
 
@@ -181,6 +187,9 @@ There is no verbose mode: sync operations always log their progress (see the
   device, or a pinned user@device) is stated up front
 - A line before each pull/push explaining that a password prompt may appear
 - "  - pulled from <user@device>" / "  - pushed to <user@device>" for every target
+- `  - <target>: no 'main' on the remote yet — nothing to pull (the push will create it)`
+  when the remote repository has no `main` ref yet (first contact with a
+  fresh, commit-less repo)
 - "Git sync complete."
 
 ## Testing
