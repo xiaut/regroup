@@ -31,6 +31,18 @@ pub fn git_pull_remote(repo_path: &Path, remote_name: &str) -> io::Result<()> {
     let output = crate::ui::run_logged(cmd)?;
 
     if !output.status.success() {
+        // A fresh remote repository (git init without any commit) has no
+        // `main` ref yet, so the pull fails with "couldn't find remote ref
+        // main". That is the normal first contact, not an error: there is
+        // nothing to pull and the push will create the branch. Check
+        // semantically with ls-remote — git's error text is localized, so
+        // parsing it is not reliable.
+        if let Ok(false) = remote_has_main(repo_path, remote_name) {
+            crate::ui::log(&format!(
+                "  - {remote_name}: no 'main' on the remote yet — nothing to pull (the push will create it)"
+            ));
+            return Ok(());
+        }
         return Err(io::Error::other(format!(
             "failed to pull from {}",
             remote_name
@@ -38,6 +50,25 @@ pub fn git_pull_remote(repo_path: &Path, remote_name: &str) -> io::Result<()> {
     }
 
     Ok(())
+}
+
+/// Does the remote (name or URL) know a `main` branch? Returns `Ok(false)`
+/// when the remote is reachable but has no `main` ref (a fresh,
+/// commit-less repository); `Err` when the remote cannot be queried at all.
+pub fn remote_has_main(repo_path: &Path, remote_name: &str) -> io::Result<bool> {
+    let mut cmd = std::process::Command::new("git");
+    cmd.current_dir(repo_path)
+        .arg("ls-remote")
+        .arg(remote_name)
+        .arg("refs/heads/main");
+    let output = crate::ui::run_logged(cmd)?;
+    if !output.status.success() {
+        return Err(io::Error::other(format!(
+            "failed to ls-remote {}",
+            remote_name
+        )));
+    }
+    Ok(!String::from_utf8_lossy(&output.stdout).trim().is_empty())
 }
 
 /// Push to a specific remote. `remote_name` may also be a URL (see
@@ -149,4 +180,75 @@ pub fn git_add_and_commit_file(
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::path::PathBuf;
+
+    fn git(dir: &Path, args: &[&str]) {
+        let status = std::process::Command::new("git")
+            .current_dir(dir)
+            .args(args)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .expect("run git");
+        assert!(status.success(), "git {:?} failed", args);
+    }
+
+    fn temp_repo(tag: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("regroup-sync-test-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "main"]);
+        git(&dir, &["config", "user.email", "t@t"]);
+        git(&dir, &["config", "user.name", "t"]);
+        git(&dir, &["config", "pull.rebase", "true"]);
+        dir
+    }
+
+    fn commit_file(repo: &Path, name: &str) {
+        fs::write(repo.join(name), name).unwrap();
+        git(repo, &["add", name]);
+        git(repo, &["commit", "-qm", name]);
+    }
+
+    #[test]
+    fn remote_has_main_distinguishes_fresh_repo_from_committed_one() {
+        let local = temp_repo("has-main-local");
+        let remote = temp_repo("has-main-remote");
+        // Fresh remote: initialized but no commit yet, so no refs/heads/main.
+        assert!(!remote_has_main(&local, remote.to_str().unwrap()).unwrap());
+        commit_file(&remote, "f");
+        assert!(remote_has_main(&local, remote.to_str().unwrap()).unwrap());
+        let _ = fs::remove_dir_all(&local);
+        let _ = fs::remove_dir_all(&remote);
+    }
+
+    #[test]
+    fn pull_from_a_remote_without_main_is_not_an_error() {
+        let local = temp_repo("pull-local");
+        let remote = temp_repo("pull-remote");
+        commit_file(&local, "a");
+        // The remote has no main yet: the pull fails, but git_pull_remote
+        // must treat it as "nothing to pull yet" and return Ok.
+        assert!(git_pull_remote(&local, remote.to_str().unwrap()).is_ok());
+        // Once the remote has a main, the pull succeeds (rebase, unrelated
+        // histories).
+        commit_file(&remote, "b");
+        assert!(git_pull_remote(&local, remote.to_str().unwrap()).is_ok());
+        let _ = fs::remove_dir_all(&local);
+        let _ = fs::remove_dir_all(&remote);
+    }
+
+    #[test]
+    fn pull_from_an_unreachable_remote_is_still_an_error() {
+        let local = temp_repo("pull-unreachable");
+        let missing = local.join("no-such-remote");
+        assert!(git_pull_remote(&local, missing.to_str().unwrap()).is_err());
+        let _ = fs::remove_dir_all(&local);
+    }
 }
