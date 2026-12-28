@@ -108,40 +108,63 @@ pub struct SyncTarget {
     pub target: String,
 }
 
+/// The per-target result of a sync: the pull and push results, so the
+/// caller can tell which user@device pairs synced successfully.
+#[derive(Clone, Debug)]
+pub struct SyncOutcome {
+    pub target: SyncTarget,
+    pub pull: Result<(), String>,
+    pub push: Result<(), String>,
+}
+
+impl SyncOutcome {
+    /// Both directions succeeded.
+    pub fn is_ok(&self) -> bool {
+        self.pull.is_ok() && self.push.is_ok()
+    }
+}
+
 /// Sync with specific targets: pull from all of them first, then push to
 /// all of them. Each successful pull/push is logged through the ui
-/// (activity pane in interactive mode).
+/// (activity pane in interactive mode). Returns one outcome per target.
 ///
 /// Scoped syncs reach each user@device through its own URL, which needs no
 /// named remote: git accepts a URL wherever a remote name is expected, so
 /// every user@device can be synced — and prompt for its own password —
 /// independently.
-pub fn sync_with_targets(repo_path: &Path, targets: &[SyncTarget]) -> Vec<String> {
-    let mut errors = Vec::new();
+pub fn sync_with_targets(repo_path: &Path, targets: &[SyncTarget]) -> Vec<SyncOutcome> {
+    let mut outcomes = Vec::new();
 
     if !super::repo::is_git_repo(repo_path) {
-        return errors;
+        return outcomes;
     }
 
     for t in targets {
-        match git_pull_remote(repo_path, &t.target) {
+        let pull = match git_pull_remote(repo_path, &t.target) {
             Ok(()) => {
                 crate::ui::log(&format!("  - pulled from {}", t.label));
+                Ok(())
             }
-            Err(e) => errors.push(format!("pull from {}: {}", t.label, e)),
-        }
+            Err(e) => Err(format!("pull from {}: {}", t.label, e)),
+        };
+        outcomes.push(SyncOutcome {
+            target: t.clone(),
+            pull,
+            push: Err("not attempted".to_string()),
+        });
     }
 
-    for t in targets {
-        match git_push_remote(repo_path, &t.target) {
+    for outcome in &mut outcomes {
+        outcome.push = match git_push_remote(repo_path, &outcome.target.target) {
             Ok(()) => {
-                crate::ui::log(&format!("  - pushed to {}", t.label));
+                crate::ui::log(&format!("  - pushed to {}", outcome.target.label));
+                Ok(())
             }
-            Err(e) => errors.push(format!("push to {}: {}", t.label, e)),
-        }
+            Err(e) => Err(format!("push to {}: {}", outcome.target.label, e)),
+        };
     }
 
-    errors
+    outcomes
 }
 
 /// Add and commit a file
@@ -250,5 +273,34 @@ mod tests {
         let missing = local.join("no-such-remote");
         assert!(git_pull_remote(&local, missing.to_str().unwrap()).is_err());
         let _ = fs::remove_dir_all(&local);
+    }
+
+    #[test]
+    fn sync_with_targets_reports_one_outcome_per_target() {
+        let local = temp_repo("outcomes-local");
+        commit_file(&local, "a");
+        // Bare remote, no main yet: pull is Ok (first contact), push creates main.
+        let remote = std::env::temp_dir()
+            .join(format!("regroup-sync-test-outcomes-remote-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&remote);
+        fs::create_dir_all(&remote).unwrap();
+        git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        let missing = local.join("no-such-remote");
+        let targets = vec![
+            SyncTarget {
+                label: "alice@laptop".to_string(),
+                target: remote.to_str().unwrap().to_string(),
+            },
+            SyncTarget {
+                label: "bob@gone".to_string(),
+                target: missing.to_str().unwrap().to_string(),
+            },
+        ];
+        let outcomes = sync_with_targets(&local, &targets);
+        assert_eq!(outcomes.len(), 2);
+        assert!(outcomes[0].is_ok(), "pull(first contact)+push(create main) must both be Ok: {:?} / {:?}", outcomes[0].pull, outcomes[0].push);
+        assert!(!outcomes[1].is_ok(), "unreachable remote must fail both ways");
+        let _ = fs::remove_dir_all(&local);
+        let _ = fs::remove_dir_all(&remote);
     }
 }
