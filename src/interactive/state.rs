@@ -22,7 +22,8 @@ use crate::cli::{NameConflict,
     shell_rc_file, sync_git, SyncScope, trust_new_signing_key, unique_device_name, usage,
     wipe as wipe_config,
 };
-use crate::config::{device_file_path, root_config_dir, GIT_DIR, Device, load_config};
+use crate::config::{device_file_path, root_config_dir, GIT_DIR, Device, GlobalSettings, load_config};
+use crate::config::settings::{load_global_settings, save_global_settings};
 use crate::config::users::load_device_users_merged;
 use crate::discovery::beacon::BeaconDevice;
 use crate::ssh::config::update_block;
@@ -86,6 +87,16 @@ pub struct Context<'a> {
     pub local_ip: Option<&'a str>,
     /// This device's SSH port, for its Devices row.
     pub local_port: u16,
+}
+
+/// Which config text-input question is pending: the settings editor's
+/// two steps (key 'p' on the main menu) or the local port editor (key
+/// 'p' on the localhost row).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ConfigInput {
+    UdpPort,
+    WaitSecs,
+    LocalPort,
 }
 
 /// A row of the Devices pane, identified for selection: the local
@@ -313,6 +324,13 @@ pub struct InteractiveState {
     /// `receive-install-key`, 'n' the remote `receive-add-local` (XOR),
     /// then a device-scoped git sync.
     install_key_pending: Option<(String, String)>,
+    /// Which config text-input question is pending (None = none): the
+    /// settings editor (udp_port, then wait_secs) or the local port
+    /// editor.
+    config_input: Option<ConfigInput>,
+    /// The udp_port chosen in the settings editor's first step
+    /// (None = keep the current value).
+    pending_udp_port: Option<u16>,
     /// Devices accepted this run.
     new_count: usize,
     /// Label of the closing `TUI -> CLI (...)` marker: "quit" normally,
@@ -343,6 +361,8 @@ impl InteractiveState {
             users_selected: None,
             temp_user_pending: None,
             install_key_pending: None,
+            config_input: None,
+            pending_udp_port: None,
             new_count: 0,
             exit_label: "quit",
         };
@@ -416,6 +436,20 @@ impl InteractiveState {
             Question::add_temp_user(device.clone())
         } else if let Some((device, user)) = &self.install_key_pending {
             Question::install_key(device.clone(), user.clone())
+        } else if let Some(input) = self.config_input {
+            // The config text-input questions carry the current value,
+            // shown in the prompt (empty answer = keep it).
+            match input {
+                ConfigInput::UdpPort => {
+                    let current = load_global_settings(&root_config_dir(ctx.home)).udp_port;
+                    Question::set_udp_port(current.to_string())
+                }
+                ConfigInput::WaitSecs => {
+                    let current = load_global_settings(&root_config_dir(ctx.home)).wait_secs;
+                    Question::set_wait_secs(current.to_string())
+                }
+                ConfigInput::LocalPort => Question::set_local_port(ctx.local_port.to_string()),
+            }
         } else if plain
             && !ctx.dry_run
             && let Some(device) = self.pending_devices.front()
@@ -945,17 +979,24 @@ impl InteractiveState {
                     ));
                 }
             }
-            Action::ConnectionsMode => {
-                // Connections management is notified only: the connections
-                // browser (crate::tui::connections) is not wired into the
-                // main loop yet (handing the terminal to a nested ratatui
-                // loop and restoring the main drawing state needs care), and
-                // connection creation/removal procedures are unimplemented.
-                ui::log(
-                    "Gestion des connexions : consultation via devices/<nom>/connections/ \
-                     dans le dépôt git ; création et suppression non implémentées.",
-                );
+            Action::EditSettings => {
+                if ctx.dry_run {
+                    ui::log("  - (dry run - settings editor skipped)");
+                } else {
+                    self.config_input = Some(ConfigInput::UdpPort);
+                }
             }
+            Action::SettingsUdpPort(text) => return self.settings_udp_port(ctx, text),
+            Action::SettingsWaitSecs(text) => return self.settings_wait_secs(ctx, text),
+            Action::EditLocalPort => {
+                if ctx.dry_run {
+                    ui::log("  - (dry run - port editor skipped)");
+                } else {
+                    self.config_input = Some(ConfigInput::LocalPort);
+                }
+            }
+            Action::LocalPort(text) => return self.set_local_port(ctx, text),
+            Action::CancelConfig => self.config_input = None,
         }
         false
     }
@@ -1764,6 +1805,173 @@ impl InteractiveState {
         ));
     }
 
+    /// Settings editor, step 1 (key 'p' on the main menu): the udp_port
+    /// answer — empty keeps the current value, invalid input re-asks, a
+    /// valid port moves the flow to the wait_secs question.
+    fn settings_udp_port(&mut self, _ctx: &Context, text: String) -> bool {
+        if self.config_input != Some(ConfigInput::UdpPort) {
+            return false;
+        }
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            self.pending_udp_port = None;
+            self.config_input = Some(ConfigInput::WaitSecs);
+            return false;
+        }
+        match text.parse::<u16>() {
+            Ok(port) if (1..=65535).contains(&port) => {
+                self.pending_udp_port = Some(port);
+                self.config_input = Some(ConfigInput::WaitSecs);
+            }
+            _ => {
+                ui::log(&format!(
+                    "  - '{text}' is not a valid UDP port (1-65535) — try again"
+                ));
+                // Stay on the udp_port question.
+            }
+        }
+        false
+    }
+
+    /// Settings editor, step 2: the wait_secs answer. When a value
+    /// actually changed, saves settings.json (local-only, never synced)
+    /// and ends the session so the next start applies the new settings —
+    /// the listener and the announcer read them at startup. Returns
+    /// whether the session should end.
+    fn settings_wait_secs(&mut self, ctx: &Context, text: String) -> bool {
+        if self.config_input != Some(ConfigInput::WaitSecs) {
+            return false;
+        }
+        let root = root_config_dir(ctx.home);
+        let current = load_global_settings(&root);
+        let text = text.trim().to_string();
+        let wait_secs = if text.is_empty() {
+            current.wait_secs
+        } else {
+            match text.parse::<u64>() {
+                Ok(secs) if (1..=3600).contains(&secs) => secs,
+                _ => {
+                    ui::log(&format!(
+                        "  - '{text}' is not a valid interval (1-3600 seconds) — try again"
+                    ));
+                    // Stay on the wait_secs question.
+                    return false;
+                }
+            }
+        };
+        self.config_input = None;
+        let udp_port = self.pending_udp_port.take().unwrap_or(current.udp_port);
+        if udp_port == current.udp_port && wait_secs == current.wait_secs {
+            ui::log("  - Settings unchanged — nothing to apply");
+            return false;
+        }
+        if ctx.dry_run {
+            ui::log("  - (dry run - settings not saved)");
+            return false;
+        }
+        let settings = GlobalSettings { udp_port, wait_secs };
+        if let Err(e) = save_global_settings(&root, &settings) {
+            ui::log(&format!(
+                "  - could not save {}: {e} — settings unchanged",
+                root.join(crate::config::GLOBAL_CONFIG_FILE).display()
+            ));
+            return false;
+        }
+        ui::log(&format!(
+            "  - Settings saved (udp_port={udp_port}, wait_secs={wait_secs}) in ~/.regroup-config/settings.json \
+             (local only, never synced) — restart regroup to apply them"
+        ));
+        // The listener and the announcer bound the old values at startup:
+        // end the session so the next start picks the new ones up.
+        self.exit_label = "restart";
+        true
+    }
+
+    /// Local port editor (key 'p' on the localhost row): set this
+    /// device's own SSH port in its device.json (git layer, committed so
+    /// peers learn it on the next sync). Ends the session when the port
+    /// changed, so the next start announces it. Refused when the local
+    /// device is not in the shared configuration yet.
+    fn set_local_port(&mut self, ctx: &Context, text: String) -> bool {
+        if self.config_input != Some(ConfigInput::LocalPort) {
+            return false;
+        }
+        self.config_input = None;
+        let text = text.trim().to_string();
+        let port = if text.is_empty() {
+            None
+        } else {
+            match text.parse::<u16>() {
+                Ok(p) if (1..=65535).contains(&p) => Some(p),
+                _ => {
+                    ui::log(&format!(
+                        "  - '{text}' is not a valid port (1-65535) — port unchanged"
+                    ));
+                    return false;
+                }
+            }
+        };
+        let Some(port) = port else {
+            ui::log("  - Port unchanged — nothing to apply");
+            return false;
+        };
+        if port == ctx.local_port {
+            ui::log("  - Port unchanged — nothing to apply");
+            return false;
+        }
+        if ctx.dry_run {
+            ui::log("  - (dry run - port not changed)");
+            return false;
+        }
+        let root = root_config_dir(ctx.home);
+        // The port lives in the local device's own device.json in the
+        // git layer: the device must already be in the shared
+        // configuration (ownership rule: a device only writes inside its
+        // own directory).
+        let rel = format!(
+            "{}/{}/{}",
+            crate::config::DEVICES_DIR,
+            ctx.local_name,
+            crate::config::DEVICE_FILE
+        );
+        if !crate::config::proxy::in_git(&root, &rel) {
+            ui::log(&format!(
+                "  - {} is not in the shared configuration yet — add it first ('a' on its row)",
+                ctx.local_name
+            ));
+            return false;
+        }
+        let config_dir = root.join(GIT_DIR);
+        let path = device_file_path(&config_dir, ctx.local_name);
+        // Load-modify-save, so the rest of the file (keys, default_user)
+        // is kept.
+        let mut device = match crate::config::device::load_device_file(&path) {
+            Ok(d) => d,
+            Err(e) => die(&format!("cannot load {}: {e}", path.display())),
+        };
+        device.port = port;
+        device.port_explicit = true;
+        if let Err(e) = crate::config::device::save_device_file(&path, &device) {
+            die(&format!("cannot write {}: {e}", path.display()));
+        }
+        // Commit the change so it propagates to peers on the next sync
+        // (their ~/.ssh/config Port lines come from the pulled device.json).
+        if let Err(e) = crate::git::sync::git_add_and_commit_file(
+            &config_dir,
+            &path,
+            &format!("Set SSH port {port} on {}", ctx.local_name),
+        ) {
+            ui::log(&format!("  - could not commit the port change: {e}"));
+        }
+        ui::log(&format!(
+            "  - SSH port of {} set to {port} (devices/{}/device.json, committed — peers learn it on the next sync) \
+             — restart regroup to announce it",
+            ctx.local_name, ctx.local_name
+        ));
+        self.exit_label = "restart";
+        true
+    }
+
     /// Install the local user's SSH key towards the user selected in the
     /// Users panel, on the added device selected in the Devices panel. A
     /// device action alone is not enough: this is a device+user action.
@@ -2000,6 +2208,8 @@ mod tests {
             users_selected: Some(user.to_string()),
             temp_user_pending: None,
             install_key_pending: None,
+            config_input: None,
+            pending_udp_port: None,
             new_count: 0,
             exit_label: "quit",
         }
@@ -2458,6 +2668,140 @@ mod tests {
         state.device_selected = Some(DeviceRow::Local);
         assert_eq!(state.sync_scope(&ctx), SyncScope::All);
 
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_flow_saves_and_ends_the_session_on_change() {
+        let (dir, home) = test_home("settings-change");
+        let root = root_config_dir(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        crate::config::settings::save_default_global_settings(&root).unwrap();
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false;
+        let mut state = test_state("laptop", "alice");
+        state.config_input = Some(ConfigInput::UdpPort);
+
+        // Step 1: a valid port moves the flow to the wait_secs question.
+        assert!(!state.settings_udp_port(&ctx, "4243".to_string()));
+        assert_eq!(state.config_input, Some(ConfigInput::WaitSecs));
+        assert_eq!(state.pending_udp_port, Some(4243));
+        // Step 2: an empty wait_secs keeps the current value; the udp_port
+        // change is saved (local-only settings.json) and the session ends
+        // so the next start applies it.
+        assert!(state.settings_wait_secs(&ctx, String::new()));
+        let saved = crate::config::settings::load_global_settings(&root);
+        assert_eq!(saved.udp_port, 4243);
+        assert_eq!(saved.wait_secs, 10);
+        assert_eq!(state.exit_label, "restart");
+        assert_eq!(state.config_input, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn settings_flow_reasks_on_invalid_input_and_stays_on_unchanged() {
+        let (dir, home) = test_home("settings-invalid");
+        let root = root_config_dir(&home);
+        std::fs::create_dir_all(&root).unwrap();
+        crate::config::settings::save_default_global_settings(&root).unwrap();
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false;
+        let mut state = test_state("laptop", "alice");
+        state.config_input = Some(ConfigInput::UdpPort);
+
+        // Invalid port: stays on the udp_port question.
+        assert!(!state.settings_udp_port(&ctx, "abc".to_string()));
+        assert_eq!(state.config_input, Some(ConfigInput::UdpPort));
+        assert_eq!(state.pending_udp_port, None);
+        // Same port + empty wait_secs: nothing changed, the session stays.
+        assert!(!state.settings_udp_port(&ctx, "4242".to_string()));
+        assert!(!state.settings_wait_secs(&ctx, String::new()));
+        assert_eq!(state.exit_label, "quit");
+        let saved = crate::config::settings::load_global_settings(&root);
+        assert_eq!(saved.udp_port, 4242);
+        assert_eq!(saved.wait_secs, 10);
+        // Invalid wait_secs: stays on the wait_secs question.
+        state.config_input = Some(ConfigInput::WaitSecs);
+        assert!(!state.settings_wait_secs(&ctx, "0".to_string()));
+        assert_eq!(state.config_input, Some(ConfigInput::WaitSecs));
+        // Dry run: a change is not saved and the session stays.
+        ctx.dry_run = true;
+        state.pending_udp_port = Some(4243);
+        assert!(!state.settings_wait_secs(&ctx, String::new()));
+        assert_eq!(crate::config::settings::load_global_settings(&root).udp_port, 4242);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn config_editors_are_skipped_in_dry_run() {
+        let (dir, home) = test_home("config-dry-run");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let ssh_config = dir.join("ssh_config");
+        let ctx = test_ctx(&home, &key, &ssh_config); // dry_run: true
+        let mut state = test_state("laptop", "alice");
+        let mut ui = ui::Ui::start(true);
+        assert!(!state.handle_action(&ctx, &mut ui, Action::EditSettings));
+        assert!(!state.handle_action(&ctx, &mut ui, Action::EditLocalPort));
+        assert_eq!(state.config_input, None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_port_is_refused_when_the_local_device_is_not_shared() {
+        let (dir, home) = test_home("port-not-shared");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false;
+        let mut state = test_state("testhost", "alice");
+        state.device_selected = Some(DeviceRow::Local);
+        state.config_input = Some(ConfigInput::LocalPort);
+
+        // No device.json in the git layer: refused, session stays.
+        assert!(!state.set_local_port(&ctx, "8022".to_string()));
+        assert_eq!(state.config_input, None);
+        assert_eq!(state.exit_label, "quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_port_is_written_to_the_local_device_json() {
+        let (dir, home) = test_home("port-set");
+        let root = root_config_dir(&home);
+        let git = root.join(GIT_DIR);
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        write_device_json(&git, "testhost", &key, None);
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false; // ctx.local_port stays 22
+        let mut state = test_state("testhost", "alice");
+        state.device_selected = Some(DeviceRow::Local);
+        state.config_input = Some(ConfigInput::LocalPort);
+
+        // The commit fails in this test env (no git repo) and is only
+        // logged; the device.json write itself must succeed.
+        assert!(state.set_local_port(&ctx, "8022".to_string()));
+        let loaded =
+            crate::config::device::load_device_file(&device_file_path(&git, "testhost")).unwrap();
+        assert_eq!(loaded.port, 8022);
+        assert!(loaded.port_explicit);
+        assert_eq!(state.exit_label, "restart");
+        // Same value again: unchanged, the session stays.
+        ctx.local_port = 8022;
+        state.config_input = Some(ConfigInput::LocalPort);
+        assert!(!state.set_local_port(&ctx, "8022".to_string()));
+        assert_eq!(state.exit_label, "restart"); // set by the previous change
+        // Invalid input: flow closed, nothing written.
+        state.config_input = Some(ConfigInput::LocalPort);
+        assert!(!state.set_local_port(&ctx, "abc".to_string()));
+        assert_eq!(state.config_input, None);
+        let loaded =
+            crate::config::device::load_device_file(&device_file_path(&git, "testhost")).unwrap();
+        assert_eq!(loaded.port, 8022, "invalid input must not rewrite the file");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

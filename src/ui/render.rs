@@ -762,6 +762,17 @@ pub fn render_question(
                 ),
                 Line::from(format!("> {}", ctx.input)),
             ),
+            super::types::Question::SetUdpPort(def, current)
+            | super::types::Question::SetWaitSecs(def, current)
+            | super::types::Question::SetLocalPort(def, current) => (
+                def.title,
+                Color::Cyan,
+                format!(
+                    "current: {current}; empty = keep — {}",
+                    bindings_hint_text(def.bindings)
+                ),
+                Line::from(format!("> {}", ctx.input)),
+            ),
             super::types::Question::InstallKey(def, device, user) => (
                 def.title,
                 Color::Yellow,
@@ -812,10 +823,7 @@ pub fn render_question(
             ),
         area,
     );
-    if matches!(
-        question,
-        super::types::Question::Rename { .. } | super::types::Question::AddTempUser { .. }
-    ) {
+    if question.is_text_input() {
         // The input line sits under the (possibly wrapped) question line:
         // "> " prefix plus the typed text, itself wrapped.
         let content_width = area.width.saturating_sub(2) as usize;

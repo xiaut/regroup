@@ -96,6 +96,11 @@ impl PlainUi {
             Question::AddTempUser(_, device) => {
                 format!("Add user on {device} (empty = cancel):")
             }
+            Question::SetUdpPort(def, current)
+            | Question::SetWaitSecs(def, current)
+            | Question::SetLocalPort(def, current) => {
+                format!("{} (current: {current}; empty = keep):", def.title)
+            }
             Question::InstallKey(def, device, user) => {
                 let hints: Vec<String> = def.bindings.iter()
                     .map(|b| format!("{}", b.label))
@@ -148,6 +153,11 @@ impl PlainUi {
                             Some(Action::TempUserName(line.to_string()))
                         }
                     }
+                    // The config editors: an empty line (Enter) keeps the
+                    // current value.
+                    Question::SetUdpPort(_, _) => Some(Action::SettingsUdpPort(line.to_string())),
+                    Question::SetWaitSecs(_, _) => Some(Action::SettingsWaitSecs(line.to_string())),
+                    Question::SetLocalPort(_, _) => Some(Action::LocalPort(line.to_string())),
                     _ => None,
                 },
                 Effect::Internal => None,
@@ -159,6 +169,15 @@ impl PlainUi {
             Question::Rename(_, _, _) if !line.is_empty() => Some(Action::Rename(line.to_string())),
             Question::AddTempUser(_, _) if !line.is_empty() => {
                 Some(Action::TempUserName(line.to_string()))
+            }
+            Question::SetUdpPort(_, _) if !line.is_empty() => {
+                Some(Action::SettingsUdpPort(line.to_string()))
+            }
+            Question::SetWaitSecs(_, _) if !line.is_empty() => {
+                Some(Action::SettingsWaitSecs(line.to_string()))
+            }
+            Question::SetLocalPort(_, _) if !line.is_empty() => {
+                Some(Action::LocalPort(line.to_string()))
             }
             Question::AddDevice(..) => Some(Action::SkipCurrent),
             Question::TrustKey(..) => Some(Action::RejectKey),
