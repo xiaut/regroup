@@ -97,16 +97,33 @@ per-user sync targets (no named remote) are reached:
 ```rust
 pub fn git_pull_remote(repo_path: &Path, remote_name: &str) -> io::Result<()>
 pub fn git_push_remote(repo_path: &Path, remote_name: &str) -> io::Result<()>
+pub fn remote_has_main(repo_path: &Path, remote_name: &str) -> io::Result<bool>
 ```
+
+A pull from a remote that has no `main` ref yet (a fresh, commit-less
+repository — the normal first contact with a device that was never
+explicitly added to the shared config) is not an error: it is logged and
+skipped, and the push creates the branch.
 
 ### `sync_with_targets()`
 
-Performs a scoped sync (pull from all targets, then push to all targets):
+Performs a scoped sync (pull from all targets, then push to all targets) and
+returns one `SyncOutcome` per target (its pull and push results), so the
+caller can act on successful syncs — e.g. confirm a still-temporary user:
 
 ```rust
 pub struct SyncTarget { pub label: String, pub target: String }
-pub fn sync_with_targets(repo_path: &Path, targets: &[SyncTarget]) -> Vec<String>
+pub struct SyncOutcome { pub target: SyncTarget, pub pull: Result<(), String>, pub push: Result<(), String> }
+pub fn sync_with_targets(repo_path: &Path, targets: &[SyncTarget]) -> Vec<SyncOutcome>
 ```
+
+When pull **and** push to a `user@device` both succeeded but
+`devices/<device>/users/<user>.json` is not in `git/` yet, `sync_git` runs
+`ssh user@device regroup receive-add-local` on the device (through the logged
+runner, so the password prompt works in a CLI pass) and pulls again: the
+device records its device file and its current user's file, the user file
+arrives in `git/`, and the stale `tmp/` copy is purged — the user shows as
+confirmed. This is the password-only counterpart of the key-install path.
 
 Each target is one `user@device` pair: `target` is the git URL
 (`user@device:~/.regroup-config/git`, see `remote::remote_url`), `label` is
@@ -181,6 +198,12 @@ There is no verbose mode: sync operations always log their progress (see the
   device, or a pinned user@device) is stated up front
 - A line before each pull/push explaining that a password prompt may appear
 - "  - pulled from <user@device>" / "  - pushed to <user@device>" for every target
+- `  - <target>: no 'main' on the remote yet — nothing to pull (the push will create it)`
+  when the remote repository has no `main` ref yet (first contact with a
+  fresh, commit-less repo)
+- `  - <user>@<device>: sync succeeded but <user> is not confirmed yet — asking <device> to record itself (receive-add-local; may prompt for a password)...`
+  when pull+push to a user@device succeeded but the user file is not in
+  `git/` yet
 - "Git sync complete."
 
 ## Testing

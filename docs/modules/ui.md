@@ -26,7 +26,8 @@ ui/                          # binary front-end
 ├── interface.rs             # Ui enum (Tty/Plain) with unified interface
 ├── tty.rs                   # TtyUi: full-screen ratatui implementation
 ├── plain.rs                 # PlainUi: line-based fallback implementation
-└── render.rs                # Rendering functions and styling utilities
+├── render.rs                # Rendering functions and styling utilities
+└── keys.rs                  # Single-source key dispatch: bindings and hints from one list
 
 logging.rs (src/logging.rs)  # library: the log sink itself (moved out of ui/)
 ```
@@ -100,8 +101,8 @@ Current question being asked of the user:
 ```rust
 pub enum Question {
     Idle,
-    AddDevice { name: String, ip: String },
-    TrustKey { name: String },
+    AddDevice { name: String, ip: String, fingerprint: String },
+    ConfirmDeviceKey { name: String, ip: String, fingerprint: String },
     Rename { name: String, suggested: String },
     Delete { name: String },
     Wipe { count: usize },
@@ -109,6 +110,9 @@ pub enum Question {
     // SSH key management questions
     AddTempUser { device: String }, // Users panel, input handled like Rename
 }
+// A new signing key is never a Question: it is the `── new signing key ──`
+// super-state of the Devices pane, acted on from the row (see Action).
+
 ```
 
 ### `Action`
@@ -119,12 +123,13 @@ User decisions translated from key presses:
 pub enum Action {
     Quit,
     Sync,
-    Add,            // Add selected device
+    AskAdd,         // Arm the key-fingerprint confirmation of the selected detected device
+    Add,            // Add the detected device after its fingerprint was confirmed
     Ignore,         // Ignore selected device
     AddCurrent,     // Add front of pending queue (plain mode)
     SkipCurrent,    // Skip front of pending queue (plain mode)
-    TrustKey,
-    RejectKey,
+    TrustKey,       // Trust the new signing key of the selected `── new signing key ──` row ('t')
+    RejectKey,      // Reject it ('n') — row actions, never a blocking question
     Rename(String),
     SkipRename,
     DeleteMode,
@@ -343,7 +348,7 @@ outgoing connection, and connecting to the current device is nonsense.
 
 | Key | Action |
 |-----|--------|
-| `a` | Add selected device |
+| `a` | Arm the confirmation of the device's SSH key fingerprint — a modal shows the fingerprint; the device is added only after `y` confirms it (no silent acceptance) |
 | `n` | Ignore selected device |
 
 ### In Users Panel (a user selected)
@@ -397,12 +402,15 @@ the idle question's binding table:
 | `Enter` | Confirm deletion |
 | `Esc` | Cancel |
 
-### In Trust Key Prompt
+### On a `── new signing key ──` device row (Devices panel)
+
+A new signing key is a passive super-state of the Devices pane, never a
+blocking question prompt; the decision is taken from the row:
 
 | Key | Action |
 |-----|--------|
-| `y` | Trust new signing key |
-| `n` | Reject new signing key |
+| `t` | Trust the new signing key (pin it, pull the device's device.json) |
+| `n` | Reject the new signing key (its beacons stay ignored) |
 
 ### In Rename Prompt
 

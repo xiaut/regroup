@@ -426,7 +426,7 @@ pub fn add_device_to_config(
     if let Some(device_path) = crate::config::proxy::device_file(&root, name) {
         if let Ok(existing_device) = crate::config::device::load_device_file(&device_path) {
             if existing_device.ssh_public_key == device.ssh_public_key {
-                if update_ssh_config(ssh_config, name, &device.ip, &existing_device) {
+                if update_ssh_config(home, ssh_config, name, &device.ip, &existing_device) {
                     *new_count += 1;
                     return Some(existing_device);
                 }
@@ -461,7 +461,7 @@ pub fn add_device_to_config(
         ));
     }
 
-    if update_ssh_config(ssh_config, name, &device.ip, &placeholder_device) {
+    if update_ssh_config(home, ssh_config, name, &device.ip, &placeholder_device) {
         crate::ui::log(&format!(
             "  - Added {} with placeholder data — will update from device on next sync",
             name
@@ -476,17 +476,91 @@ pub fn add_device_to_config(
     }
 }
 
-/// Helper to update SSH config and log success/failure
-fn update_ssh_config(ssh_config: &Path, name: &str, ip: &str, device: &Device) -> bool {
-    match update_block(ssh_config, name, ip, device.port, device.port_explicit) {
+/// The credentials a device's `Host` block in ~/.ssh/config should carry,
+/// derived from the local device's outgoing connections to it: the `User`
+/// line is the target user of the first such connection (sorted, so the
+/// result is deterministic; ssh uses the first `User` value it finds), and
+/// one `IdentityFile` line per connection (ssh offers ALL IdentityFile
+/// keys, so every user@device pair gets its dedicated key tried — this is
+/// what keeps git sync over `user@device` from prompting for a password
+/// once a key was installed).
+///
+/// Only connections of the CURRENT local user are considered: their private
+/// keys live in this user's ~/.ssh, which is whose config file is written.
+/// Incoming connections point at the peer's key path and are never local
+/// credentials.
+pub fn ssh_block_credentials(
+    config_dir: &Path,
+    local_device: &str,
+    local_user: &str,
+    device_name: &str,
+) -> (Option<String>, Vec<String>) {
+    let Ok(connections) =
+        crate::config::connection::load_device_connections(config_dir, local_device)
+    else {
+        return (None, Vec::new());
+    };
+    let mut outgoing: Vec<&crate::config::connection::Connection> = connections
+        .outgoing
+        .iter()
+        .filter(|c| c.to_device == device_name && c.from_user == local_user)
+        .collect();
+    outgoing.sort_by(|a, b| {
+        a.to_user
+            .cmp(&b.to_user)
+            .then_with(|| a.private_key_path.cmp(&b.private_key_path))
+    });
+    let user = outgoing.first().map(|c| c.to_user.clone());
+    let mut identity_files: Vec<String> = outgoing
+        .iter()
+        .map(|c| c.private_key_path.clone())
+        .collect();
+    identity_files.sort();
+    identity_files.dedup();
+    (user, identity_files)
+}
+
+/// Rewrite the `Host <name>` block in ~/.ssh/config for a device: the given
+/// address/port plus the `User`/`IdentityFile` lines derived from the local
+/// user's outgoing connections to the device (see [`ssh_block_credentials`]).
+/// Returns false (with a warning) when the write fails.
+pub fn update_device_ssh_block(
+    home: &str,
+    ssh_config: &Path,
+    name: &str,
+    ip: &str,
+    device: &Device,
+) -> bool {
+    let config_dir = config_dir_of(home);
+    let (user, identity_files) =
+        ssh_block_credentials(&config_dir, &host_name(), &local_user(), name);
+    match update_block(
+        ssh_config,
+        name,
+        ip,
+        device.port,
+        device.port_explicit,
+        user.as_deref(),
+        &identity_files,
+    ) {
         Ok(_) => {
-            crate::ui::log(&format!("  - Added {} -> {} (~/.ssh/config updated)", name, ip));
+            crate::ui::log(&format!("  - ~/.ssh/config: Host {} -> {} updated", name, ip));
             true
         }
         Err(e) => {
             warn(&format!("could not update SSH config for {}: {}", name, e));
             false
         }
+    }
+}
+
+/// Helper to update SSH config and log success/failure
+fn update_ssh_config(home: &str, ssh_config: &Path, name: &str, ip: &str, device: &Device) -> bool {
+    if update_device_ssh_block(home, ssh_config, name, ip, device) {
+        crate::ui::log(&format!("  - Added {} -> {} (~/.ssh/config updated)", name, ip));
+        true
+    } else {
+        false
     }
 }
 
@@ -641,20 +715,59 @@ pub fn sync_git(home: &str, temp_users: &HashMap<String, String>, scope: &SyncSc
     }
 
     // Sync with the targets (pull then push)
-    let sync_errors = git::sync_with_targets(&config_dir, &targets);
-    for error in target_errors.iter().chain(&sync_errors) {
+    let outcomes = git::sync_with_targets(&config_dir, &targets);
+    for error in target_errors.iter().chain(
+        outcomes
+            .iter()
+            .flat_map(|o| [&o.pull, &o.push])
+            .filter_map(|r| r.as_ref().err()),
+    ) {
         warn(&format!("[sync] {}", error));
     }
 
-    // Eager purge: a successful sync may have brought the authoritative
-    // counterpart of tmp/ overlay files — drop the now-stale tmp/ copies.
-    if sync_errors.is_empty() {
-        let purged = crate::config::proxy::purge_tmp_overlaps(&root);
-        if purged > 0 {
-            crate::ui::log(&format!(
-                "  - purged {purged} stale tmp/ file(s) now present in git/"
-            ));
+    // Confirm temporary users over a successful sync: when pull and push to
+    // user@device both succeeded but the user file is not in git/ yet, ask
+    // the device to record itself — `receive-add-local` writes its device
+    // file and its current user's file — then pull again to bring the user
+    // file here. This is the password-only counterpart of the key-install
+    // path (receive-install-key runs receive-add-local on the target too).
+    for (outcome, (device, user)) in outcomes.iter().zip(pairs.iter()) {
+        if !outcome.is_ok() || user_in_git(&root, device, user) {
+            continue;
         }
+        crate::ui::log(&format!(
+            "  - {user}@{device}: sync succeeded but {user} is not confirmed yet — asking {device} to record itself (receive-add-local; may prompt for a password)..."
+        ));
+        match run_receive_add_local(&format!("{user}@{device}"), 22) {
+            Ok(true) => {
+                crate::ui::log(&format!(
+                    "  - {device} recorded itself — pulling {user}'s user file..."
+                ));
+                if let Err(e) =
+                    git::sync::git_pull_remote(&config_dir, &git::remote::remote_url(user, device))
+                {
+                    warn(&format!(
+                        "[sync] could not pull the confirmed user file from {user}@{device}: {e}"
+                    ));
+                }
+            }
+            Ok(false) => warn(&format!(
+                "[sync] receive-add-local on {device} failed — {user} stays temporary until the next successful sync"
+            )),
+            Err(e) => warn(&format!(
+                "[sync] receive-add-local on {device} failed: {e} — {user} stays temporary until the next successful sync"
+            )),
+        }
+    }
+
+    // Eager purge: a successful sync (or the confirmation above) may have
+    // brought the authoritative counterpart of tmp/ overlay files — drop
+    // the now-stale tmp/ copies.
+    let purged = crate::config::proxy::purge_tmp_overlaps(&root);
+    if purged > 0 {
+        crate::ui::log(&format!(
+            "  - purged {purged} stale tmp/ file(s) now present in git/"
+        ));
     }
 
     // A pull may have brought device files for devices we did not know yet:
@@ -665,6 +778,36 @@ pub fn sync_git(home: &str, temp_users: &HashMap<String, String>, scope: &SyncSc
     }
 
     crate::ui::log("Git sync complete.");
+}
+
+/// Is the user's file already in the git layer (confirmed), as opposed to
+/// only in the tmp/ overlay (temporary)?
+fn user_in_git(root: &Path, device: &str, user: &str) -> bool {
+    let rel = format!(
+        "{}/{}/{}/{}.json",
+        DEVICES_DIR,
+        device,
+        crate::config::USERS_DIR,
+        crate::config::users::sanitize_user(user)
+    );
+    crate::config::proxy::in_git(root, &rel)
+}
+
+/// Run `regroup receive-add-local` on a remote device over SSH, through the
+/// logged runner (during a temporary CLI pass the password prompt works
+/// live). `ssh_target` is `user@host` — the beacon-advertised IP or the
+/// device-name alias from ~/.ssh/config. Returns Ok(true) when the remote
+/// call exited successfully.
+pub fn run_receive_add_local(ssh_target: &str, port: u16) -> io::Result<bool> {
+    // Options must come BEFORE the destination: everything after
+    // `user@host` is sent to the remote as the command.
+    let mut ssh_cmd = Command::new("ssh");
+    if port != 22 {
+        ssh_cmd.arg("-p").arg(port.to_string());
+    }
+    ssh_cmd.arg(ssh_target).arg("regroup").arg("receive-add-local");
+    let output = crate::ui::run_logged(ssh_cmd)?;
+    Ok(output.status.success())
 }
 
 /// The (device, user) pairs a scoped sync must reach, plus an error line
@@ -975,6 +1118,150 @@ mod tests {
     use super::*;
 
     #[test]
+    fn ssh_block_credentials_come_from_the_local_users_outgoing_connections() {
+        let dir = std::env::temp_dir().join(format!("regroup-creds-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let git = dir.join(GIT_DIR); // the config dir (git layer) the helper reads
+        use crate::config::connection::{Connection, save_connection};
+
+        let conn = |from_user: &str, from_dev: &str, to_user: &str, to_dev: &str, key: &str| {
+            Connection::new(
+                from_user,
+                from_dev,
+                to_user,
+                to_dev,
+                "ssh-ed25519 AAAA",
+                key,
+                "2026-01-01T00:00:00Z",
+            )
+        };
+        // Outgoing from the local device, current user alice, to laptop.
+        save_connection(&git, "testhost", &conn("alice", "testhost", "bob", "laptop", "/home/alice/.ssh/id_regroup_alice@laptop"), "alice").unwrap();
+        // Outgoing to another device — not for laptop's block.
+        save_connection(&git, "testhost", &conn("alice", "testhost", "carol", "phone", "/home/alice/.ssh/id_regroup_alice@phone"), "alice").unwrap();
+        // Outgoing to laptop but from ANOTHER local user — her key is not in alice's ~/.ssh.
+        save_connection(&git, "testhost", &conn("root", "testhost", "dave", "laptop", "/root/.ssh/id_regroup_root@laptop"), "root").unwrap();
+        // Incoming on the local device — the key path is the PEER's, never a local credential.
+        save_connection(&git, "testhost", &conn("eve", "ordi", "alice", "testhost", "/home/eve/.ssh/id_regroup_eve@testhost"), "alice").unwrap();
+
+        let (user, keys) = ssh_block_credentials(&git, "testhost", "alice", "laptop");
+        assert_eq!(user.as_deref(), Some("bob"));
+        assert_eq!(keys, vec!["/home/alice/.ssh/id_regroup_alice@laptop".to_string()]);
+
+        let (user, keys) = ssh_block_credentials(&git, "testhost", "alice", "phone");
+        assert_eq!(user.as_deref(), Some("carol"));
+        assert_eq!(keys, vec!["/home/alice/.ssh/id_regroup_alice@phone".to_string()]);
+
+        // A device with only an incoming connection gets no credentials.
+        let (user, keys) = ssh_block_credentials(&git, "testhost", "alice", "ordi");
+        assert_eq!(user, None);
+        assert!(keys.is_empty());
+
+        // Another local user sees only its own connections.
+        let (user, keys) = ssh_block_credentials(&git, "testhost", "root", "laptop");
+        assert_eq!(user.as_deref(), Some("dave"));
+        assert_eq!(keys, vec!["/root/.ssh/id_regroup_root@laptop".to_string()]);
+
+        // Unknown device: no credentials.
+        let (user, keys) = ssh_block_credentials(&git, "testhost", "alice", "unknown");
+        assert_eq!(user, None);
+        assert!(keys.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_device_ssh_block_writes_the_connections_user_and_identity_file() {
+        let dir = std::env::temp_dir().join(format!("regroup-sshblock-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let home = dir.join("home");
+        let git = home.join(CONFIG_DIR).join(GIT_DIR);
+        fs::create_dir_all(&git).unwrap();
+        let ssh_config = home.join(".ssh").join("config");
+        fs::create_dir_all(ssh_config.parent().unwrap()).unwrap();
+        fs::write(&ssh_config, "Host keep\n    HostName 1.1.1.1\n").unwrap();
+
+        // One outgoing connection of the REAL local user on the REAL local
+        // device (update_device_ssh_block resolves both from the machine),
+        // targeting device "laptop".
+        let local = host_name();
+        let user = local_user();
+        use crate::config::connection::{Connection, save_connection};
+        let conn = Connection::new(
+            &user,
+            &local,
+            "bob",
+            "laptop",
+            "ssh-ed25519 AAAA",
+            &format!("/home/{user}/.ssh/id_regroup_{user}@laptop"),
+            "2026-01-01T00:00:00Z",
+        );
+        save_connection(&git, &local, &conn, &user).unwrap();
+
+        let device = Device {
+            name: crate::config::DeviceName::new("laptop".to_string()).unwrap(),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-rsa AAAA"),
+            signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
+            port: 22,
+            port_explicit: false,
+            default_user: None,
+        };
+        assert!(update_device_ssh_block(
+            home.to_str().unwrap(),
+            &ssh_config,
+            "laptop",
+            "10.0.0.2",
+            &device,
+        ));
+        assert_eq!(
+            fs::read_to_string(&ssh_config).unwrap(),
+            format!(
+                "Host keep\n    HostName 1.1.1.1\n\nHost laptop\n    HostName 10.0.0.2\n    User bob\n    IdentityFile /home/{user}/.ssh/id_regroup_{user}@laptop\n    IdentitiesOnly yes\n"
+            )
+        );
+
+        // A second run (e.g. after a beacon IP change) is idempotent.
+        assert!(update_device_ssh_block(
+            home.to_str().unwrap(),
+            &ssh_config,
+            "laptop",
+            "10.0.0.2",
+            &device,
+        ));
+        assert!(fs::read_to_string(&ssh_config)
+            .unwrap()
+            .contains("IdentityFile"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[test]
+    fn user_in_git_detects_git_layer_vs_tmp_only() {
+        let dir = std::env::temp_dir().join(format!("regroup-user-in-git-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("root");
+        let git_users = root.join(GIT_DIR).join(DEVICES_DIR).join("laptop").join(crate::config::USERS_DIR);
+        let tmp_users = root.join(crate::config::TMP_DIR).join(DEVICES_DIR).join("laptop").join(crate::config::USERS_DIR);
+        fs::create_dir_all(&git_users).unwrap();
+        fs::create_dir_all(&tmp_users).unwrap();
+
+        // Only in tmp/ -> temporary, not confirmed.
+        fs::write(tmp_users.join("bob.json"), "{\"name\":\"bob\"}").unwrap();
+        assert!(!user_in_git(&root, "laptop", "bob"));
+
+        // Present in git/ -> confirmed.
+        fs::write(git_users.join("bob.json"), "{\"name\":\"bob\"}").unwrap();
+        assert!(user_in_git(&root, "laptop", "bob"));
+
+        // Sanitized names match the file-name convention.
+        assert!(!user_in_git(&root, "laptop", "we ird@user/x"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
     fn ssh_config_has_host_matches_exact_blocks() {
         let content = "Host laptop\n  HostName 1.2.3.4\n\nHost a b laptop2\n  User x\n\n# commented\nHostname decoy\n";
         assert!(ssh_config_has_host(content, "laptop"));

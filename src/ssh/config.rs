@@ -12,12 +12,27 @@ use std::path::Path;
 
 /// Replaces ONLY the "Host <name>" block; all other blocks are preserved
 /// (e.g. github.com). Idempotent: running it twice yields the same file.
+///
+/// The block carries `HostName` (and `Port` when `port_explicit`), plus the
+/// credentials of the local user's outgoing connections to this device when
+/// known: one `User` line (ssh uses the first `User` value it finds) and one
+/// `IdentityFile` line per connection. `IdentitiesOnly yes` is always set:
+/// without it ssh also offers the agent's and the default ~/.ssh keys, and
+/// each extra publickey attempt counts against the server's MaxAuthTries —
+/// with enough keys the server disconnects ("Too many authentication
+/// failures") before ssh ever prompts for a password, e.g. on a fresh
+/// machine where the regroup key is not installed yet. With IdentitiesOnly
+/// only the IdentityFile keys above are offered: once a key is installed,
+/// git sync over `user@device` no longer prompts for a password; before
+/// that, auth tries remain for the password fallback.
 pub fn update_block(
     path: &Path,
     name: &str,
     ip: &str,
     port: u16,
     port_explicit: bool,
+    user: Option<&str>,
+    identity_files: &[String],
 ) -> io::Result<()> {
     let old = fs::read_to_string(path).unwrap_or_default();
     let mut kept = String::new();
@@ -47,6 +62,16 @@ pub fn update_block(
     if port_explicit {
         out.push_str(&format!("    Port {}\n", port));
     }
+    if let Some(user) = user {
+        out.push_str(&format!("    User {}\n", user));
+    }
+    for identity_file in identity_files {
+        out.push_str(&format!("    IdentityFile {}\n", identity_file));
+    }
+    // Offer only the IdentityFile keys above — never the agent's or the
+    // default ~/.ssh keys — so the server's MaxAuthTries is not spent on
+    // unrelated keys before the password prompt.
+    out.push_str("    IdentitiesOnly yes\n");
     fs::write(path, out)
 }
 
@@ -86,6 +111,78 @@ pub fn remove_block(path: &Path, name: &str) -> io::Result<bool> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn test_config(tag: &str) -> (std::path::PathBuf, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("regroup-ssh-cfg-test-{tag}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("config");
+        (dir, path)
+    }
+
+    #[test]
+    fn update_block_writes_user_and_identity_files() {
+        let (dir, path) = test_config("update-creds");
+        fs::write(&path, "Host keep\n    HostName 1.1.1.1\n").unwrap();
+
+        let keys = vec![
+            "/home/alice/.ssh/id_regroup_alice@laptop".to_string(),
+            "/home/alice/.ssh/id_regroup_alice@laptop".to_string(), // duplicate
+        ];
+        let keys: Vec<String> = {
+            let mut k = keys;
+            k.sort();
+            k.dedup();
+            k
+        };
+        update_block(&path, "laptop", "2.2.2.2", 2222, true, Some("bob"), &keys).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("Host keep"), "unrelated block kept");
+        assert_eq!(
+            content,
+            "Host keep\n    HostName 1.1.1.1\n\nHost laptop\n    HostName 2.2.2.2\n    Port 2222\n    User bob\n    IdentityFile /home/alice/.ssh/id_regroup_alice@laptop\n    IdentitiesOnly yes\n"
+        );
+
+        // Idempotent: running it again yields the same file.
+        update_block(&path, "laptop", "2.2.2.2", 2222, true, Some("bob"), &keys).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), content);
+
+        // A second update without credentials drops the credential lines
+        // (e.g. after the last connection to the device was removed).
+        update_block(&path, "laptop", "2.2.2.2", 2222, true, None, &[]).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(!content.contains("User bob"));
+        assert!(!content.contains("IdentityFile"));
+        // IdentitiesOnly stays even without credentials: with no IdentityFile
+        // at all, ssh must go straight to the password prompt.
+        assert!(content.contains("Host laptop\n    HostName 2.2.2.2\n    Port 2222\n    IdentitiesOnly yes\n"));
+
+        // Port line omitted when not explicit.
+        update_block(&path, "laptop", "2.2.2.2", 22, false, None, &[]).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(!content.contains("Port"));
+        assert!(content.contains("HostName 2.2.2.2"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn update_block_replaces_an_existing_block_with_credentials() {
+        let (dir, path) = test_config("update-replace");
+        fs::write(
+            &path,
+            "Host laptop\n    HostName 9.9.9.9\n    User old\n\nHost other\n    HostName 3.3.3.3\n",
+        )
+        .unwrap();
+        let keys = vec!["/home/alice/.ssh/id_regroup_alice@laptop".to_string()];
+        update_block(&path, "laptop", "2.2.2.2", 22, false, Some("bob"), &keys).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(!content.contains("9.9.9.9"), "old block replaced");
+        assert!(!content.contains("User old"), "old user replaced");
+        assert!(content.contains("Host other\n    HostName 3.3.3.3\n"), "other block kept");
+        assert!(content.contains("Host laptop\n    HostName 2.2.2.2\n    User bob\n    IdentityFile /home/alice/.ssh/id_regroup_alice@laptop\n    IdentitiesOnly yes\n"));
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn remove_block_removes_only_the_named_block() {
