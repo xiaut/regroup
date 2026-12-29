@@ -337,37 +337,20 @@ pub fn receive_add_local_action(
         "Note: If the remote device requires password authentication, you will be prompted for a password."
     );
 
-    // Build the command for the remote device.
-    // Options must come BEFORE the destination: everything after `user@host`
-    // is sent to the remote as the command.
-    let mut ssh_cmd = Command::new("ssh");
-    if to_port != 22 {
-        ssh_cmd.arg("-p").arg(to_port.to_string());
-    }
     // Dial the beacon-advertised IP directly, not the device-name alias
     // (the alias lives in ~/.ssh/config, which regroup writes itself).
-    ssh_cmd.arg(format!("{}@{}", to_user, to_ip));
-    ssh_cmd.arg("regroup").arg("receive-add-local");
-    // Run ssh through the logged runner, like install_key_action: live
-    // forwarding during the temporary CLI pass (password prompts work)
-    // plus recording into the TUI log stream.
-    let output = crate::ui::run_logged(ssh_cmd);
-
-    match output {
-        Ok(output) => {
-            if output.status.success() {
-                Ok(KeyActionResult::Success(format!(
-                    "{} is now shared in its own configuration",
-                    to_device
-                )))
-            } else {
-                Ok(KeyActionResult::Error(format!(
-                    "could not share {}'s configuration (exit {})",
-                    to_device,
-                    output.status.code().unwrap_or(-1)
-                )))
-            }
-        }
+    // The shared runner builds the ssh command and runs it through the
+    // logged runner: live forwarding during the temporary CLI pass
+    // (password prompts work) plus recording into the TUI log stream.
+    match crate::cli::run_receive_add_local(&format!("{}@{}", to_user, to_ip), to_port) {
+        Ok(true) => Ok(KeyActionResult::Success(format!(
+            "{} is now shared in its own configuration",
+            to_device
+        ))),
+        Ok(false) => Ok(KeyActionResult::Error(format!(
+            "could not share {}'s configuration (non-zero exit)",
+            to_device
+        ))),
         Err(e) => Ok(KeyActionResult::Error(format!("SSH error: {}", e))),
     }
 }
