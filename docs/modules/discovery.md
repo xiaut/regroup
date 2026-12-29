@@ -50,7 +50,10 @@ pub struct BeaconIdentity {
 
 ### Announcing
 
-1. The local device constructs a `BeaconIdentity` with its information
+1. The local device constructs a `BeaconIdentity` with its information — its
+   `ssh_port` is the explicit port from its own device.json when set (TUI 'p'
+   override), otherwise the locally detected sshd listen port (see
+   `ssh::port`, e.g. 8022 on Termux)
 2. Every 2 s (hardcoded interval), it signs and broadcasts the beacon; the whole
    announce window lasts `wait_secs` (configurable, default 10 s)
 3. Beacons are sent on all available network interfaces, each to that interface's

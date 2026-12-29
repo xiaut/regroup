@@ -77,13 +77,20 @@ pub fn create_device_config(config_dir: &Path) -> Result<Device, String> {
         Err(e) => return Err(format!("cannot initialize signing keys: {}", e)),
     };
 
+    // Detect the port our own sshd listens on instead of assuming 22
+    // (Termux sshd listens on 8022 by default). A non-default port is
+    // stored in the device file (port_explicit), so it syncs to peers and
+    // lands in their ~/.ssh/config `Port` lines; the TUI 'p' editor on the
+    // localhost row remains the manual override.
+    let port = crate::ssh::port::detect_local_sshd_port();
+
     let device = Device {
         name: DeviceName::new(hostname.clone())
             .ok_or_else(|| format!("hostname '{}' is empty or whitespace", hostname))?,
         ssh_public_key,
         signing_public_key,
-        port: 22,
-        port_explicit: false,
+        port,
+        port_explicit: port != 22,
         default_user: None,
     };
 

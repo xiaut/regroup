@@ -17,6 +17,7 @@ ssh/
 ├── mod.rs         # Module exports
 ├── config.rs      # ~/.ssh/config Host-block update/remove
 ├── keys.rs        # Typed wrappers: SshPublicKey, SigningPublicKeyB64, etc.
+├── port.rs        # Local sshd listen-port detection
 └── public_key.rs  # Host key fingerprint, known_hosts verification
 ```
 
@@ -170,6 +171,30 @@ This function tries:
 2. Using `ssh-keyscan` to query localhost
 
 Returns `None` if no SSH server key is found (e.g., no SSH server installed).
+
+## Local sshd Port Detection
+
+The `port.rs` module detects the port the local SSH server listens on (not
+always 22 — Termux's OpenSSH build listens on 8022 by default):
+
+### `detect_local_sshd_port()`
+
+```rust
+pub fn detect_local_sshd_port() -> u16
+```
+
+Tries, in order:
+1. `sshd -T` — the effective configuration (config files plus the
+   compiled-in default). Fails for non-root on many systems (host keys) and
+   then falls through.
+2. `Port` directives in `sshd_config` (`/etc/ssh/`, `$PREFIX/etc/ssh/`,
+   `/usr/local/etc/ssh/`); first directive wins, `Include`/`Match` not evaluated
+3. The platform default: 8022 on Termux, 22 elsewhere
+
+The detected port is stored in the local device's `device.json` (a
+non-default port is stored explicitly, so it syncs to peers and becomes a
+`Port` line in their `~/.ssh/config`) and announced in beacons. The TUI 'p'
+editor on the localhost row remains the manual override.
 
 ## Usage Example
 

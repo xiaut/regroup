@@ -44,7 +44,7 @@ pub struct Device {
     pub ssh_public_key: SshPublicKey,
     pub signing_public_key: SigningPublicKeyB64,
     pub port: u16,
-    pub port_explicit: bool,  // True if port was explicitly set
+    pub port_explicit: bool,  // True if port is stored in device.json (manual 'p' override or auto-detected non-default, e.g. Termux's 8022)
 }
 ```
 
