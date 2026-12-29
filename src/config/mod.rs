@@ -29,6 +29,11 @@ pub struct Device {
     /// when the device file is created or the key is re-trusted.
     pub signing_public_key: crate::ssh::keys::SigningPublicKeyB64,
     pub port: u16,
+    /// True when `port` is stored in device.json (hence synced and written as
+    /// a `Port` line in peers' ~/.ssh/config): set manually via the TUI 'p'
+    /// editor, or auto-detected as non-default (e.g. 8022 on Termux) when the
+    /// local device file is created. False means the ssh default 22 and no
+    /// `Port` line.
     pub port_explicit: bool,
     /// The device's default user (its main/preferred user), declared by the
     /// device itself in its own `device.json` and synced to every peer like

@@ -303,10 +303,15 @@ fn main() {
     let running_listener = running.clone();
     let running_announcer = running.clone();
 
-    // SSH port this device's server listens on: taken from our own device config
-    // (set by the user if the server does not use the default 22), 22 otherwise.
+    // SSH port this device's server listens on: an explicit port in our own
+    // device config (set with the TUI 'p' editor on the localhost row) is the
+    // manual override and wins; otherwise detect the sshd listen port
+    // (Termux sshd listens on 8022 by default, not 22).
     let local_device = conf.devices.iter().find(|m| m.name.as_str() == local_name);
-    let local_ssh_port = local_device.map(|m| m.port).unwrap_or(22);
+    let local_ssh_port = match local_device {
+        Some(m) if m.port_explicit => m.port,
+        _ => crate::ssh::port::detect_local_sshd_port(),
+    };
 
     // Start beacon listener in background (always listen for other devices)
     // Signature verification, beacon age check and IP consistency check are

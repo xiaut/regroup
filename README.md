@@ -255,7 +255,7 @@ Fields:
 - `name`: Device hostname (auto-detected) - **required**
 - `ssh_public_key`: SSH server host public key (OpenSSH format) - **required**; this is the unique identifier of a device (hostnames and IPs can change)
 - `signing_public_key`: Ed25519 signing public key (base64, **required**) — written by regroup when the device file is created; beacons signed with any other key trigger a confirmation prompt (reinstall or spoofing)
-- `port`: SSH port (defaults to 22; devices discovered via beacon keep their announced port, e.g. Termux's 8022)
+- `port`: SSH port (defaults to 22). The local device's port is auto-detected from its sshd (`sshd -T` / sshd_config; Termux sshd listens on 8022 by default) when its device file is created, and announced in beacons; devices discovered via beacon keep their announced port. The TUI 'p' key on the localhost row is the manual override.
 
 There is no `user` field: users live in `users/<user>.json`, written by the
 device itself (one file per user that runs regroup there).

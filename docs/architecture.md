@@ -159,7 +159,9 @@ A **regroup** process does three things simultaneously:
   binds `0.0.0.0:udp_port`, the announcer sends to `<interface-broadcast>:udp_port`.
   All devices on the LAN must use the same port to hear each other; it is agreed
   out-of-band (default or local `settings.json`), never carried in the beacon —
-  the beacon's `port` field is the device's **SSH** port
+  the beacon's `port` field is the device's **SSH** port (auto-detected from
+  the local sshd when the device file is created — Termux sshd listens on
+  8022 — with the TUI 'p' editor on the localhost row as the manual override)
 - Beacons are signed to prevent spoofing
 - Contains: device name, SSH public key, signing public key, SSH port, IP
 - Beacon age is checked to filter out stale announcements
