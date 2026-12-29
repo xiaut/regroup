@@ -466,7 +466,7 @@ use KeyCode::*;
 
 /// The main menu (overview): navigation plus the **global actions** —
 /// everything that is not specific to a device or a user (sync, wipe,
-/// setup-cd, connections). A selected device row or user row offers
+/// setup-cd, settings). A selected device row or user row offers
 /// only its own specific actions instead (see the pane tables below).
 static CENTER_KEYS: &[KeyBinding] = &[
     // The Devices panel is above the center, the Logs panel below.
@@ -477,14 +477,17 @@ static CENTER_KEYS: &[KeyBinding] = &[
     KeyBinding::new(Char('s'), "s", "sync", Effect::Action(Action::Sync)),
     KeyBinding::new(Char('w'), "w", "wipe", Effect::Action(Action::WipeMode)),
     KeyBinding::new(Char('c'), "c", "setup-cd", Effect::Action(Action::SetupCdMode)),
+    KeyBinding::new(Char('p'), "p", "settings", Effect::Action(Action::EditSettings)),
     // Quit is only offered on the main menu (overview).
     KeyBinding::new(Char('q'), "q", "quit", Effect::Action(Action::Quit)),
 ];
 
 /// Focused Devices pane, local row selected, local device NOT in the
 /// shared configuration: it can be added back (key 'a' — plain "add", the
-/// data stays recoverable in git history, unlike a device deletion).
-/// The Users sub-panel (Right/Enter) shows the local device's own users.
+/// data stays recoverable in git history, unlike a device deletion), and
+/// its own SSH port is editable (key 'p' — the local device's own
+/// device.json). The Users sub-panel (Right/Enter) shows the local
+/// device's own users.
 /// No add-user key here: a temporary user configures an outgoing
 /// connection, and connecting to the current device is nonsense — the
 /// local device's users are the local users (the current one is pinned).
@@ -498,6 +501,7 @@ static DEVICES_LOCAL_NOT_ADDED_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Enter, "Enter", "users"),
     KeyBinding::internal(Right, "Right", "users"),
     KeyBinding::new(Char('a'), "a", "add", Effect::Action(Action::AddLocalToConfig)),
+    KeyBinding::new(Char('p'), "p", "port", Effect::Action(Action::EditLocalPort)),
 ];
 
 /// Same as [`DEVICES_LOCAL_NOT_ADDED_KEYS`] but without the Users entry
@@ -509,6 +513,7 @@ static DEVICES_LOCAL_NOT_ADDED_NO_USERS_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Up, "Up", "select"),
     KeyBinding::internal(Down, "Down", "select"),
     KeyBinding::new(Char('a'), "a", "add", Effect::Action(Action::AddLocalToConfig)),
+    KeyBinding::new(Char('p'), "p", "port", Effect::Action(Action::EditLocalPort)),
 ];
 
 /// Focused Devices pane, local row selected, local device in the shared
@@ -524,6 +529,7 @@ static DEVICES_LOCAL_ADDED_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Enter, "Enter", "users"),
     KeyBinding::internal(Right, "Right", "users"),
     KeyBinding::new(Char('r'), "r", "remove", Effect::Action(Action::RemoveLocalFromConfig)),
+    KeyBinding::new(Char('p'), "p", "port", Effect::Action(Action::EditLocalPort)),
 ];
 
 /// Same as [`DEVICES_LOCAL_ADDED_KEYS`] but without the Users entry keys:
@@ -535,6 +541,7 @@ static DEVICES_LOCAL_ADDED_NO_USERS_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Up, "Up", "select"),
     KeyBinding::internal(Down, "Down", "select"),
     KeyBinding::new(Char('r'), "r", "remove", Effect::Action(Action::RemoveLocalFromConfig)),
+    KeyBinding::new(Char('p'), "p", "port", Effect::Action(Action::EditLocalPort)),
 ];
 
 /// Focused Devices pane with an added device selected: only
@@ -843,6 +850,15 @@ pub enum Question {
     /// `receive-install-key`, 'n' the remote `receive-add-local` — XOR,
     /// exactly one remote call. A device-scoped git sync follows.
     InstallKey(QuestionDef, String, String), // device, user
+    /// Type the UDP discovery port (key 'p' on the main menu, settings
+    /// editor step 1). The string is the current value, shown in the
+    /// prompt; an empty answer keeps it.
+    SetUdpPort(QuestionDef, String), // current value
+    /// Type the announce interval in seconds (settings editor step 2).
+    SetWaitSecs(QuestionDef, String), // current value
+    /// Type this device's SSH server port (key 'p' on the localhost
+    /// row). The string is the current value; an empty answer keeps it.
+    SetLocalPort(QuestionDef, String), // current value
 }
 
 impl Question {
@@ -857,7 +873,24 @@ impl Question {
             Question::SetupCd(def, _) => def,
             Question::AddTempUser(def, _) => def,
             Question::InstallKey(def, _, _) => def,
+            Question::SetUdpPort(def, _) => def,
+            Question::SetWaitSecs(def, _) => def,
+            Question::SetLocalPort(def, _) => def,
         }
+    }
+
+    /// Whether this question captures typed text (rename, add temp user,
+    /// the config editors): every character key is input, only the
+    /// question's own bindings (Enter submits, Esc cancels) are handled.
+    pub fn is_text_input(&self) -> bool {
+        matches!(
+            self,
+            Question::Rename(..)
+                | Question::AddTempUser(..)
+                | Question::SetUdpPort(..)
+                | Question::SetWaitSecs(..)
+                | Question::SetLocalPort(..)
+        )
     }
 }
 
@@ -917,8 +950,27 @@ pub enum Action {
     SetupCdMode,
     SetupCdConfirm,
     SetupCdCancel,
-    /// Enter connections management mode (key 'k').
-    ConnectionsMode,
+    /// Open the settings editor (key 'p' on the main menu): a two-step
+    /// text input for `udp_port` then `wait_secs`, saved to the
+    /// local-only settings.json (never synced). A changed value ends
+    /// the session so the next start applies it — the listener and the
+    /// announcer read the settings at startup.
+    EditSettings,
+    /// The `udp_port` answer of the settings editor was submitted
+    /// (empty = keep the current value).
+    SettingsUdpPort(String),
+    /// The `wait_secs` answer of the settings editor was submitted
+    /// (empty = keep the current value).
+    SettingsWaitSecs(String),
+    /// Open the local SSH port editor (key 'p' on the localhost row): a
+    /// text input for this device's own `port` in its device.json
+    /// (committed, so peers learn it on the next sync).
+    EditLocalPort,
+    /// The local port answer was submitted (empty = keep the current
+    /// value).
+    LocalPort(String),
+    /// Cancel the pending config text-input question (Esc).
+    CancelConfig,
     /// Install SSH key to the currently selected device in the Devices panel.
     InstallKeyToSelected,
     /// Remove SSH key from the currently selected device in the Devices panel.
@@ -1015,7 +1067,7 @@ pub static IDLE_QUESTION: QuestionDef = QuestionDef {
         KeyBinding::new(KeyCode::Char('d'), "d", "delete", Effect::Action(Action::DeleteMode)),
         KeyBinding::new(KeyCode::Char('w'), "w", "wipe", Effect::Action(Action::WipeMode)),
         KeyBinding::new(KeyCode::Char('c'), "c", "setup-cd", Effect::Action(Action::SetupCdMode)),
-        KeyBinding::new(KeyCode::Char('k'), "k", "connections", Effect::Action(Action::ConnectionsMode)),
+        KeyBinding::new(KeyCode::Char('p'), "p", "settings", Effect::Action(Action::EditSettings)),
         KeyBinding::new(KeyCode::Char('h'), "h", "help", Effect::Action(Action::Help)),
         KeyBinding::new(KeyCode::Char('?'), "?", "help", Effect::Action(Action::Help)),
     ],
@@ -1030,7 +1082,7 @@ pub static ADD_DEVICE_QUESTION: QuestionDef = QuestionDef {
         KeyBinding::new(KeyCode::Char('d'), "d", "delete", Effect::Action(Action::DeleteMode)),
         KeyBinding::new(KeyCode::Char('w'), "w", "wipe", Effect::Action(Action::WipeMode)),
         KeyBinding::new(KeyCode::Char('c'), "c", "setup-cd", Effect::Action(Action::SetupCdMode)),
-        KeyBinding::new(KeyCode::Char('k'), "k", "connections", Effect::Action(Action::ConnectionsMode)),
+        KeyBinding::new(KeyCode::Char('p'), "p", "settings", Effect::Action(Action::EditSettings)),
         KeyBinding::new(KeyCode::Char('?'), "?", "help", Effect::Action(Action::Help)),
     ],
 };
@@ -1076,6 +1128,34 @@ pub static RENAME_QUESTION: QuestionDef = QuestionDef {
     bindings: &[
         KeyBinding::new(KeyCode::Enter, "Enter", "accept", Effect::SubmitInput),
         KeyBinding::new(KeyCode::Esc, "Esc", "skip", Effect::Action(Action::SkipRename)),
+    ],
+};
+
+/// Text-input questions of the config editors (key 'p': settings on the
+/// main menu, local port on the localhost row). Every character key is
+/// captured as text; Enter submits (an empty answer keeps the current
+/// value), Esc cancels.
+pub static SET_UDP_PORT_QUESTION: QuestionDef = QuestionDef {
+    title: "UDP discovery port",
+    bindings: &[
+        KeyBinding::new(KeyCode::Enter, "Enter", "accept", Effect::SubmitInput),
+        KeyBinding::new(KeyCode::Esc, "Esc", "cancel", Effect::Action(Action::CancelConfig)),
+    ],
+};
+
+pub static SET_WAIT_SECS_QUESTION: QuestionDef = QuestionDef {
+    title: "Announce interval (seconds)",
+    bindings: &[
+        KeyBinding::new(KeyCode::Enter, "Enter", "accept", Effect::SubmitInput),
+        KeyBinding::new(KeyCode::Esc, "Esc", "cancel", Effect::Action(Action::CancelConfig)),
+    ],
+};
+
+pub static SET_LOCAL_PORT_QUESTION: QuestionDef = QuestionDef {
+    title: "SSH port of this device",
+    bindings: &[
+        KeyBinding::new(KeyCode::Enter, "Enter", "accept", Effect::SubmitInput),
+        KeyBinding::new(KeyCode::Esc, "Esc", "cancel", Effect::Action(Action::CancelConfig)),
     ],
 };
 
@@ -1141,6 +1221,18 @@ impl Question {
 
     pub fn install_key(device: String, user: String) -> Self {
         Question::InstallKey(INSTALL_KEY_QUESTION, device, user)
+    }
+
+    pub fn set_udp_port(current: String) -> Self {
+        Question::SetUdpPort(SET_UDP_PORT_QUESTION, current)
+    }
+
+    pub fn set_wait_secs(current: String) -> Self {
+        Question::SetWaitSecs(SET_WAIT_SECS_QUESTION, current)
+    }
+
+    pub fn set_local_port(current: String) -> Self {
+        Question::SetLocalPort(SET_LOCAL_PORT_QUESTION, current)
     }
 }
 

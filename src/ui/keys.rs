@@ -168,6 +168,9 @@ mod tests {
             Question::setup_cd("~/.zshrc".to_string()),
             Question::add_temp_user("dev".to_string()),
             Question::install_key("dev".to_string(), "alice".to_string()),
+            Question::set_udp_port("4242".to_string()),
+            Question::set_wait_secs("10".to_string()),
+            Question::set_local_port("22".to_string()),
         ]
     }
 
@@ -178,7 +181,7 @@ mod tests {
                 depth,
                 keys_ctx: PaneKeyCtx { selected_section: None, local_in_config: false, user_external: false, has_users: false, selected_new_key: false },
             },
-            q if matches!(q, Question::Rename(..) | Question::AddTempUser(..)) => Context::TextInput(q.def()),
+            q if q.is_text_input() => Context::TextInput(q.def()),
             q => Context::Modal(q.def()),
         }
     }
@@ -244,7 +247,7 @@ mod tests {
             }
             let ctx = context_of(&q, NavFocus::Center, None);
             let resolution = resolve(ctx, KeyCode::Char('q'));
-            if matches!(q, Question::Rename(..) | Question::AddTempUser(..)) {
+            if q.is_text_input() {
                 assert_eq!(resolution, Some(KeyResolution::Internal), "q in '{}'", q.def().title);
             } else {
                 assert_eq!(resolution, None, "q in '{}'", q.def().title);
@@ -777,6 +780,64 @@ mod tests {
             resolve(detected, KeyCode::Char('n')),
             Some(KeyResolution::Action(Action::Ignore))
         );
+    }
+
+    fn p_opens_settings_on_the_main_menu_and_port_on_the_local_row() {
+        use crate::ui::types::DeviceSection;
+        // Main menu (overview): 'p' opens the settings editor.
+        let main_menu = Context::Pane {
+            focus: NavFocus::Center,
+            depth: None,
+            keys_ctx: PaneKeyCtx { selected_section: None, local_in_config: false, user_external: false, has_users: false, selected_new_key: false },
+        };
+        assert_eq!(
+            resolve(main_menu, KeyCode::Char('p')),
+            Some(KeyResolution::Action(Action::EditSettings))
+        );
+        assert!(bindings(main_menu).iter().any(|b| b.key == KeyCode::Char('p')));
+        // Localhost row (both membership variants, with and without
+        // users): 'p' opens the local port editor.
+        for local_in_config in [false, true] {
+            for has_users in [false, true] {
+                let ctx = Context::Pane {
+                    focus: NavFocus::Devices,
+                    depth: Some(NavDepth::Selected),
+                    keys_ctx: PaneKeyCtx {
+                        selected_section: Some(DeviceSection::Local),
+                        local_in_config,
+                        user_external: false,
+                        has_users,
+                        selected_new_key: false,
+                    },
+                };
+                assert_eq!(
+                    resolve(ctx, KeyCode::Char('p')),
+                    Some(KeyResolution::Action(Action::EditLocalPort)),
+                    "p on local row (in_config={local_in_config}, has_users={has_users})"
+                );
+                assert!(bindings(ctx).iter().any(|b| b.key == KeyCode::Char('p')));
+            }
+        }
+        // Everywhere else 'p' is neither advertised nor handled: added
+        // and detected rows, the Users pane, the Logs pane, and the
+        // non-overview center states. (A Devices pane with no selection
+        // falls back to the localhost key table in pane_keys, like for
+        // 'a'/'r' — so it is covered by the local-row case.)
+        for ctx in all_pane_contexts() {
+            let Context::Pane { focus, depth, keys_ctx } = ctx else { continue };
+            let is_main_menu = matches!(focus, NavFocus::Center) && depth.is_none();
+            let is_local_row = matches!(focus, NavFocus::Devices)
+                && depth == Some(NavDepth::Selected)
+                && matches!(keys_ctx.selected_section, None | Some(DeviceSection::Local));
+            if is_main_menu || is_local_row {
+                continue;
+            }
+            assert!(
+                !bindings(ctx).iter().any(|b| b.key == KeyCode::Char('p')),
+                "p advertised in {ctx:?}"
+            );
+            assert_eq!(resolve(ctx, KeyCode::Char('p')), None, "p handled in {ctx:?}");
+        }
     }
 
     #[test]

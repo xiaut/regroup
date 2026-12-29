@@ -98,6 +98,20 @@ fn calculate_question_height(question: &Question, ctx: &QuestionCtx, width: u16)
                 + count_wrapped_lines(&input_line, content_width, false);
             return (2 + lines as u16).clamp(3, 10);
         }
+        Question::SetUdpPort(def, current)
+        | Question::SetWaitSecs(def, current)
+        | Question::SetLocalPort(def, current) => {
+            // Config editors (key 'p'): input line handled like the rename question
+            let question_line = format!(
+                "{} — current: {current}; empty = keep ({})",
+                def.title,
+                bindings_hint_text(def.bindings)
+            );
+            let input_line = format!("> {}", ctx.input);
+            let lines = count_wrapped_lines(&question_line, content_width, false)
+                + count_wrapped_lines(&input_line, content_width, false);
+            return (2 + lines as u16).clamp(3, 10);
+        }
         Question::InstallKey(def, device, user) => {
             (
                 format!("Install an SSH key to {user}@{device}? (the device is synced either way)"),
@@ -336,7 +350,7 @@ impl TtyUi {
             Context::Help
         } else {
             let def = self.question.def();
-            if matches!(self.question, Question::Rename(..) | Question::AddTempUser(..)) {
+            if self.question.is_text_input() {
                 Context::TextInput(def)
             } else if matches!(self.question, Question::Idle(_)) {
                 Context::Pane {
@@ -383,6 +397,11 @@ impl TtyUi {
                     Some(Action::TempUserName(input))
                 }
             }
+            // The config editors pass the typed text through; an empty
+            // answer keeps the current value (handled by the state).
+            Question::SetUdpPort(_, _) => Some(Action::SettingsUdpPort(input)),
+            Question::SetWaitSecs(_, _) => Some(Action::SettingsWaitSecs(input)),
+            Question::SetLocalPort(_, _) => Some(Action::LocalPort(input)),
             _ => None,
         }
     }
@@ -409,7 +428,7 @@ impl TtyUi {
         }
 
         // Text-input questions: capture the typed characters.
-        if matches!(self.question, Question::Rename(..) | Question::AddTempUser(..)) {
+        if self.question.is_text_input() {
             match code {
                 KeyCode::Char(c) => self.input.push(c),
                 KeyCode::Backspace => {
