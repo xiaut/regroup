@@ -58,16 +58,19 @@ pub fn get_public_key_path() -> Result<PathBuf, String> {
 
 /// Generate a new Ed25519 keypair
 ///
-/// Returns (signing_key, verifying_key) tuple
+/// Returns (signing_key, verifying_key) tuple. With the `zeroize` feature on
+/// ed25519-dalek, the returned [`SigningKey`] zeroizes its secret on drop;
+/// the temporary seed buffer is also wrapped in [`Zeroizing`].
 pub fn generate_keypair() -> Result<(SigningKey, VerifyingKey), String> {
     let mut csprng = OsRng;
 
-    // Generate a random secret key (32 bytes)
-    let mut secret_key = [0u8; 32];
-    csprng.fill_bytes(&mut secret_key);
+    // Generate a random secret key (32 bytes); zeroized on scope exit
+    let mut secret_key = Zeroizing::new([0u8; 32]);
+    csprng.fill_bytes(&mut *secret_key);
 
-    // Create signing key from secret key
-    let signing_key = SigningKey::from_bytes(&secret_key);
+    // Create signing key from secret key (zeroized on drop via ed25519-dalek's
+    // zeroize feature)
+    let signing_key = SigningKey::from_bytes(&*secret_key);
     let verifying_key = signing_key.verifying_key();
     Ok((signing_key, verifying_key))
 }
@@ -126,7 +129,9 @@ pub fn save_public_key(verifying_key: &VerifyingKey) -> Result<(), String> {
 
 /// Load the private signing key from disk
 ///
-/// Returns None if the key doesn't exist
+/// Returns None if the key doesn't exist. With the `zeroize` feature on
+/// ed25519-dalek, the returned [`SigningKey`] zeroizes its secret on drop;
+/// the raw file bytes and seed buffer are wrapped in [`Zeroizing`].
 pub fn load_private_key() -> Option<SigningKey> {
     let key_path = get_private_key_path().ok()?;
 
@@ -148,11 +153,11 @@ pub fn load_private_key() -> Option<SigningKey> {
         return None;
     }
 
-    // Try to parse the seed
+    // Try to parse the seed; the raw bytes and seed are zeroized on scope exit
     let seed = Zeroizing::new(private_bytes.try_into().ok()?);
     // SigningKey::from_bytes takes a SecretKey (&[u8; 32])
     // In ed25519-dalek, the seed IS the secret key
-    let result = SigningKey::from_bytes(&seed);
+    let result = SigningKey::from_bytes(&*seed);
     Some(result)
 }
 
@@ -374,7 +379,8 @@ pub fn signing_keys_exist() -> bool {
 
 /// Initialize signing keys (generate if they don't exist)
 ///
-/// Returns (signing_key, verifying_key) tuple
+/// Returns (signing_key, verifying_key) tuple. With the `zeroize` feature on
+/// ed25519-dalek, the returned [`SigningKey`] zeroizes its secret on drop.
 pub fn initialize_signing_keys() -> Result<(SigningKey, VerifyingKey), String> {
     if signing_keys_exist() {
         // Try to load existing keys
@@ -475,6 +481,14 @@ mod tests {
                 "beacon name {bad_name:?} must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn signing_key_is_zeroized_on_drop() {
+        // Compile-time assertion: with the `zeroize` feature on ed25519-dalek,
+        // SigningKey implements ZeroizeOnDrop, so its secret is cleared on drop.
+        fn assert_zeroize_on_drop<T: zeroize::ZeroizeOnDrop>() {}
+        assert_zeroize_on_drop::<SigningKey>();
     }
 
     #[test]
