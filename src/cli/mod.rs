@@ -1155,6 +1155,46 @@ pub fn rename_local_device(
     Ok(())
 }
 
+/// Rename a peer device's `Host <old>` block in ~/.ssh/config to
+/// `Host <new>` after the peer renamed itself — detected by the same SSH
+/// public key announcing (beacon) or syncing (devices/<new>/device.json) a
+/// different name. The block body (HostName, Port, User, IdentityFile, ...)
+/// is preserved, so `ssh <new>` works and no orphan `Host <old>` block
+/// lingers. Returns true when a block was renamed.
+///
+/// Unlike [`rename_local_device`] this only touches ~/.ssh/config: the
+/// git-layer move was done by the peer itself and arrives through the git
+/// sync. The rename is refused when another `Host` block already uses
+/// `new_name` — merging two blocks would redirect one of them — and the
+/// old block is left unchanged with a warning for the user to resolve.
+pub fn rename_peer_ssh_block(ssh_config: &Path, old_name: &str, new_name: &str) -> bool {
+    if old_name == new_name {
+        return false;
+    }
+    let content = fs::read_to_string(ssh_config).unwrap_or_default();
+    if crate::ssh::config::has_foreign_host(&content, new_name, old_name) {
+        warn(&format!(
+            "cannot rename the Host {old_name} block to {new_name}: another Host block already uses '{new_name}' — left unchanged"
+        ));
+        return false;
+    }
+    match crate::ssh::config::rename_block(ssh_config, old_name, new_name) {
+        Ok(true) => {
+            crate::ui::log(&format!(
+                "  - ~/.ssh/config: Host {old_name} renamed to {new_name} (peer renamed itself, block body preserved)"
+            ));
+            true
+        }
+        Ok(false) => false,
+        Err(e) => {
+            warn(&format!(
+                "could not rename the Host {old_name} block in ~/.ssh/config: {e}"
+            ));
+            false
+        }
+    }
+}
+
 /// Delete the whole regroup configuration: the ~/.ssh/config blocks of all
 /// known devices, then ~/.regroup-config itself.
 ///
@@ -1500,6 +1540,62 @@ mod tests {
         }
         fs::create_dir_all(git.join(DEVICES_DIR).join("taken")).unwrap();
         assert!(rename_local_device(home.to_str().unwrap(), &ssh_config, "thinkpad", "taken").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_peer_ssh_block_renames_only_the_orphaned_alias() {
+        let dir = std::env::temp_dir().join(format!("regroup-peer-rename-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let ssh_config = dir.join("ssh_config");
+        fs::write(
+            &ssh_config,
+            "Host keep\n    HostName 1.1.1.1\n\nHost laptop\n    HostName 10.0.0.2\n    Port 8022\n    User bob\n    IdentitiesOnly yes\n",
+        )
+        .unwrap();
+
+        // The peer renamed laptop -> thinkpad: the alias follows, the block
+        // body (HostName/Port/User/IdentitiesOnly) is preserved.
+        assert!(rename_peer_ssh_block(&ssh_config, "laptop", "thinkpad"));
+        let content = fs::read_to_string(&ssh_config).unwrap();
+        assert!(content.contains(
+            "Host thinkpad\n    HostName 10.0.0.2\n    Port 8022\n    User bob\n    IdentitiesOnly yes\n"
+        ));
+        assert!(!content.contains("Host laptop"), "no orphan block lingers");
+        assert!(content.contains("Host keep\n    HostName 1.1.1.1\n"), "unrelated block kept");
+
+        // Idempotent: the old alias is gone, a second call finds nothing.
+        assert!(!rename_peer_ssh_block(&ssh_config, "laptop", "thinkpad"));
+        // No-op rename.
+        assert!(!rename_peer_ssh_block(&ssh_config, "thinkpad", "thinkpad"));
+        // Unknown old name: nothing to rename.
+        assert!(!rename_peer_ssh_block(&ssh_config, "ghost", "new"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_peer_ssh_block_refuses_to_merge_into_a_foreign_block() {
+        let dir = std::env::temp_dir().join(format!("regroup-peer-rename-clash-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let ssh_config = dir.join("ssh_config");
+        // A user-managed block already using the target name.
+        fs::write(
+            &ssh_config,
+            "Host laptop\n    HostName 10.0.0.2\n\nHost thinkpad\n    HostName 5.5.5.5\n",
+        )
+        .unwrap();
+
+        assert!(!rename_peer_ssh_block(&ssh_config, "laptop", "thinkpad"));
+        let content = fs::read_to_string(&ssh_config).unwrap();
+        assert_eq!(
+            content,
+            "Host laptop\n    HostName 10.0.0.2\n\nHost thinkpad\n    HostName 5.5.5.5\n",
+            "the rename must be refused, not merged: both blocks stay as they were"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
