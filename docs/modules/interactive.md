@@ -74,8 +74,15 @@ Each received beacon goes through `InteractiveState::handle_beacon()`:
 2. **Pulse**: Animate the device's row (user sees the app receiving)
 3. **Signing key pinning**: For known devices, verify the beacon's signing key matches the pinned key
    - If different: mark the row under the `── new signing key ──` super-state of the Devices pane (reinstall or spoofing) — passively, never as a blocking question; the user trusts (`t`) or rejects (`n`) from the row, and the beacons stay ignored until then
-4. **Known device**: Check if IP changed
-   - If changed: verify host key at new IP
+4. **Known device**: Check if the name changed, then if the IP changed
+   - If the beacon announces a different name under the same SSH key, the
+     device renamed itself: rename its `~/.ssh/config` Host block via
+     `rename_peer_ssh_block()` (block body preserved, refused when another
+     Host block already uses the new name), so `ssh <new>` works and no
+     orphan `Host <old>` lingers. The same detection runs after every git
+     sync (`reload()`), when a pulled `devices/<new>/device.json` carries
+     the new name
+   - If the IP changed: verify host key at new IP
    - If verified: update SSH config and known_hosts
    - If mismatch: SECURITY - reject and warn
 5. **New device**: Add to pending queue and prompt user

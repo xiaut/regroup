@@ -19,11 +19,11 @@ use std::time::Duration;
 use crate::cli::{NameConflict,
     add_device_to_config, add_local_device_to_config, device_name_taken, die, find_name_conflicts,
     remove_device, remove_local_device_from_config, remove_local_traces, rename_local_device,
-    setup_cd, shell_rc_file, sync_git, SyncScope, trust_new_signing_key, unique_device_name,
-    update_device_ssh_block, usage,
+    rename_peer_ssh_block, setup_cd, shell_rc_file, sync_git, SyncScope, trust_new_signing_key,
+    unique_device_name, update_device_ssh_block, usage,
     wipe as wipe_config,
 };
-use crate::config::{device_file_path, root_config_dir, GIT_DIR, Device, GlobalSettings, load_config};
+use crate::config::{device_file_path, root_config_dir, DEVICES_DIR, DEVICE_FILE, GIT_DIR, Device, GlobalSettings, load_config};
 use crate::config::settings::{load_global_settings, save_global_settings};
 use crate::config::users::load_device_users_merged;
 use crate::discovery::beacon::BeaconDevice;
@@ -426,16 +426,112 @@ impl InteractiveState {
             .retain(|k, _| self.known_keys.contains(k));
         self.rejected_signing_keys
             .retain(|(k, _)| self.known_keys.contains(k));
-        for (key, device) in old {
-            if !self.key_to_device.contains_key(&key) {
-                let last_ip = self.known_ip.get(&key).cloned();
-                remove_local_traces(ctx.home, ctx.ssh_config, &device, last_ip.as_deref());
+        for (key, device) in &old {
+            if !self.key_to_device.contains_key(key) {
+                let last_ip = self.known_ip.get(key).cloned();
+                remove_local_traces(ctx.home, ctx.ssh_config, device, last_ip.as_deref());
                 ui::log(&format!(
                     "  - {} was removed from the configuration (synced) — local traces cleaned",
                     device.name
                 ));
-                self.known_ip.remove(&key);
+                self.known_ip.remove(key);
             }
+        }
+        // Devices that renamed themselves on another device: rename their
+        // ~/.ssh/config Host block too — the beacon path may have missed it
+        // (peer offline while announcing).
+        let renamed = self.synced_renames(&old, &root_config_dir(ctx.home));
+        for (key, old_name, new_name) in renamed {
+            self.rename_known_device(ctx, &key, &old_name, &new_name);
+        }
+    }
+
+    /// Same SSH key under a different name in the freshly loaded device
+    /// files compared to `old`: the peer renamed itself and the rename
+    /// arrived through the git layer. Only counted when the rename really
+    /// is in the git layer (old directory gone, new one present), so an
+    /// in-memory name that merely got ahead of the disk (beacon seen, the
+    /// sync did not pull the rename) is not reverted.
+    fn synced_renames(
+        &self,
+        old: &HashMap<SshPublicKey, Device>,
+        root: &Path,
+    ) -> Vec<(SshPublicKey, String, String)> {
+        self.key_to_device
+            .iter()
+            .filter_map(|(key, device)| {
+                let old_device = old.get(key)?;
+                (old_device.name.as_str() != device.name.as_str()).then(|| {
+                    (
+                        key.clone(),
+                        old_device.name.as_str().to_string(),
+                        device.name.as_str().to_string(),
+                    )
+                })
+            })
+            .filter(|(_, old_name, new_name)| {
+                !crate::config::proxy::in_git(
+                    root,
+                    &format!("{DEVICES_DIR}/{old_name}/{DEVICE_FILE}"),
+                ) && crate::config::proxy::in_git(
+                    root,
+                    &format!("{DEVICES_DIR}/{new_name}/{DEVICE_FILE}"),
+                )
+            })
+            .collect()
+    }
+
+    /// A known device announced a different name under the same SSH key —
+    /// it renamed itself (beacon now, devices/<new>/device.json on the next
+    /// sync). Rename its `Host <old>` block in ~/.ssh/config via
+    /// [`rename_peer_ssh_block`] (the block body is preserved) and update
+    /// the in-memory record, so the row shows the new name, later beacons
+    /// do not re-trigger the rename, and an IP update in the same beacon
+    /// rewrites the block under the new name.
+    fn rename_known_device(
+        &mut self,
+        ctx: &Context,
+        key: &SshPublicKey,
+        old_name: &str,
+        new_name: &str,
+    ) {
+        // The name must be usable as a Host pattern before it goes anywhere
+        // near ~/.ssh/config (whitespace would split into several patterns).
+        if !crate::config::valid_device_name(new_name) {
+            ui::log_device(
+                key,
+                old_name,
+                Level::Warning,
+                "invalid announced name — Host block left unchanged",
+                Some(&format!(
+                    "[~] Known device {old_name} announces the invalid name '{new_name}' — the ~/.ssh/config Host {old_name} block is left unchanged"
+                )),
+            );
+            return;
+        }
+        // In-memory first: beacons repeat every 2 s, the rename must not be
+        // re-applied (or re-logged) on every one of them.
+        if let Some(device) = self.key_to_device.get_mut(key)
+            && let Some(name) = crate::config::DeviceName::new(new_name.to_string())
+        {
+            device.name = name;
+        }
+        if ctx.dry_run {
+            ui::log(&format!(
+                "  - (dry run - {old_name} renamed itself to {new_name}: would rename the ~/.ssh/config Host block)"
+            ));
+            return;
+        }
+        if rename_peer_ssh_block(ctx.ssh_config, old_name, new_name) {
+            ui::log_device(
+                key,
+                new_name,
+                Level::Success,
+                "renamed — ~/.ssh/config Host block updated",
+                Some(&format!(
+                    "[~] Known device renamed: {old_name} -> {new_name} — the ~/.ssh/config Host block was renamed (block body preserved), so `ssh {new_name}` works"
+                )),
+            );
         }
     }
 
@@ -684,6 +780,22 @@ impl InteractiveState {
 
         // Known device?
         if self.known_keys.contains(&device.ssh_public_key) {
+            // Peer rename: the same SSH key announcing a different name
+            // means the device renamed itself — its beacons carry the new
+            // name right away, before the next git sync brings
+            // devices/<new>/. Rename its ~/.ssh/config Host block so
+            // `ssh <new>` works and no orphan `Host <old>` lingers. Done
+            // before the IP check so an IP update in the same beacon
+            // rewrites the block under the new name.
+            let stored_name = self
+                .key_to_device
+                .get(&device.ssh_public_key)
+                .map(|d| d.name.as_str().to_string());
+            if let Some(old_name) = stored_name
+                && old_name != device.name
+            {
+                self.rename_known_device(ctx, &device.ssh_public_key, &old_name, &device.name);
+            }
             // Check if IP changed before notifying
             if let Some(last_ip) = self.known_ip.get(&device.ssh_public_key)
                 && last_ip == &device.ip
@@ -948,8 +1060,12 @@ impl InteractiveState {
                             ctx.local_name
                         ));
                     } else {
-                        self.local_rename =
-                            Some(unique_device_name(ctx.local_name, ctx.home, ctx.ssh_config));
+                        // Suggest the current name, so an empty answer keeps
+                        // it (`rename_local` treats name == local_name as a
+                        // no-op). `unique_device_name` cannot be used here:
+                        // the current name always counts as taken by the
+                        // device itself, so it would suggest `<old>-2`.
+                        self.local_rename = Some(ctx.local_name.to_string());
                     }
                 }
             }
@@ -1488,8 +1604,9 @@ impl InteractiveState {
             ui::log(&format!(
                 "  - '{name}' is not a valid device name (no whitespace, '/', '\\', '*', '?', '!' and not '.' or '..') — try again"
             ));
-            self.local_rename =
-                Some(unique_device_name(ctx.local_name, ctx.home, ctx.ssh_config));
+            // Re-ask with the current name as the suggestion (empty = keep
+            // it), not `<old>-2` — see Action::RenameLocal above.
+            self.local_rename = Some(ctx.local_name.to_string());
             return false;
         }
         if device_name_taken(&name, ctx.home, ctx.ssh_config) {
@@ -3133,6 +3250,193 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A known device announcing a different name under the same SSH key
+    /// renamed itself: its ~/.ssh/config Host block is renamed (block body
+    /// preserved), so `ssh <new>` works and no orphan `Host <old>`
+    /// lingers — even when the IP is unchanged and the beacon would
+    /// otherwise be skipped silently.
+    #[test]
+    fn known_device_beacon_with_a_new_name_renames_the_ssh_host_block() {
+        let (dir, home) = test_home("peer-beacon-rename");
+        let ssh_config = dir.join("ssh_config");
+        std::fs::write(
+            &ssh_config,
+            "Host keep\n    HostName 1.1.1.1\n\nHost laptop\n    HostName 10.0.0.9\n    Port 8022\n    User bob\n    IdentitiesOnly yes\n",
+        )
+        .unwrap();
+        let local_key = SshPublicKey::from("ssh-ed25519 AAAAlocal");
+        let mut ctx = test_ctx(&home, &local_key, &ssh_config);
+        ctx.dry_run = false; // the rename really writes ~/.ssh/config
+        let laptop = known_device("laptop", "ssh-ed25519 AAAAlaptop", "AAAApinned");
+        let mut state = test_state("laptop", "alice");
+        state_with_known(&mut state, &laptop);
+        // Same IP as the beacon: stay on the silent known-device path.
+        state
+            .known_ip
+            .insert(laptop.ssh_public_key.clone(), "10.0.0.9".to_string());
+
+        // laptop announces itself as "thinkpad" now.
+        assert!(state.handle_beacon(&ctx, beacon("thinkpad", "ssh-ed25519 AAAAlaptop", "AAAApinned")));
+        let content = std::fs::read_to_string(&ssh_config).unwrap();
+        assert!(
+            content.contains("Host thinkpad\n    HostName 10.0.0.9\n    Port 8022\n    User bob\n    IdentitiesOnly yes\n"),
+            "the alias follows the new name, the block body is preserved:\n{content}"
+        );
+        assert!(!content.contains("Host laptop"), "no orphan block lingers");
+        assert!(content.contains("Host keep\n    HostName 1.1.1.1\n"), "unrelated block kept");
+        // The in-memory record follows, so the row shows the new name and
+        // repeated beacons do not re-trigger the rename.
+        assert_eq!(
+            state.key_to_device[&laptop.ssh_public_key].name.as_str(),
+            "thinkpad"
+        );
+        let devices = state.devices_view(&ctx);
+        assert!(
+            devices
+                .iter()
+                .any(|d| d.section == DeviceSection::Added && d.name == "thinkpad")
+        );
+        assert!(state.handle_beacon(&ctx, beacon("thinkpad", "ssh-ed25519 AAAAlaptop", "AAAApinned")));
+        assert_eq!(std::fs::read_to_string(&ssh_config).unwrap(), content, "idempotent");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Dry run only logs the peer rename: ~/.ssh/config is untouched (the
+    /// in-memory name still follows, so the rename is not re-logged on
+    /// every beacon).
+    #[test]
+    fn known_device_beacon_rename_in_dry_run_only_logs() {
+        let (dir, home) = test_home("peer-beacon-rename-dry");
+        let ssh_config = dir.join("ssh_config");
+        std::fs::write(&ssh_config, "Host laptop\n    HostName 10.0.0.9\n").unwrap();
+        let local_key = SshPublicKey::from("ssh-ed25519 AAAAlocal");
+        let ctx = test_ctx(&home, &local_key, &ssh_config); // dry_run: true
+        let laptop = known_device("laptop", "ssh-ed25519 AAAAlaptop", "AAAApinned");
+        let mut state = test_state("laptop", "alice");
+        state_with_known(&mut state, &laptop);
+        state
+            .known_ip
+            .insert(laptop.ssh_public_key.clone(), "10.0.0.9".to_string());
+
+        assert!(state.handle_beacon(&ctx, beacon("thinkpad", "ssh-ed25519 AAAAlaptop", "AAAApinned")));
+        assert_eq!(
+            std::fs::read_to_string(&ssh_config).unwrap(),
+            "Host laptop\n    HostName 10.0.0.9\n",
+            "dry run must not write ~/.ssh/config"
+        );
+        assert_eq!(
+            state.key_to_device[&laptop.ssh_public_key].name.as_str(),
+            "thinkpad",
+            "the in-memory name still follows the announced rename"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A peer rename onto a name another Host block already uses is
+    /// refused (no merging of two blocks): the old alias stays.
+    #[test]
+    fn known_device_beacon_rename_onto_a_taken_host_is_refused() {
+        let (dir, home) = test_home("peer-beacon-rename-clash");
+        let ssh_config = dir.join("ssh_config");
+        let original = "Host laptop\n    HostName 10.0.0.9\n\nHost thinkpad\n    HostName 5.5.5.5\n";
+        std::fs::write(&ssh_config, original).unwrap();
+        let local_key = SshPublicKey::from("ssh-ed25519 AAAAlocal");
+        let mut ctx = test_ctx(&home, &local_key, &ssh_config);
+        ctx.dry_run = false;
+        let laptop = known_device("laptop", "ssh-ed25519 AAAAlaptop", "AAAApinned");
+        let mut state = test_state("laptop", "alice");
+        state_with_known(&mut state, &laptop);
+        state
+            .known_ip
+            .insert(laptop.ssh_public_key.clone(), "10.0.0.9".to_string());
+
+        assert!(state.handle_beacon(&ctx, beacon("thinkpad", "ssh-ed25519 AAAAlaptop", "AAAApinned")));
+        assert_eq!(
+            std::fs::read_to_string(&ssh_config).unwrap(),
+            original,
+            "the rename must not merge the two blocks"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// An announced name that would break the Host pattern list
+    /// (whitespace, wildcards, ...) never reaches ~/.ssh/config.
+    #[test]
+    fn known_device_beacon_with_an_invalid_name_leaves_the_block() {
+        let (dir, home) = test_home("peer-beacon-rename-invalid");
+        let ssh_config = dir.join("ssh_config");
+        std::fs::write(&ssh_config, "Host laptop\n    HostName 10.0.0.9\n").unwrap();
+        let local_key = SshPublicKey::from("ssh-ed25519 AAAAlocal");
+        let mut ctx = test_ctx(&home, &local_key, &ssh_config);
+        ctx.dry_run = false;
+        let laptop = known_device("laptop", "ssh-ed25519 AAAAlaptop", "AAAApinned");
+        let mut state = test_state("laptop", "alice");
+        state_with_known(&mut state, &laptop);
+        state
+            .known_ip
+            .insert(laptop.ssh_public_key.clone(), "10.0.0.9".to_string());
+
+        assert!(state.handle_beacon(&ctx, beacon("bad name", "ssh-ed25519 AAAAlaptop", "AAAApinned")));
+        assert_eq!(
+            std::fs::read_to_string(&ssh_config).unwrap(),
+            "Host laptop\n    HostName 10.0.0.9\n"
+        );
+        assert_eq!(
+            state.key_to_device[&laptop.ssh_public_key].name.as_str(),
+            "laptop",
+            "an invalid announced name must not even update the in-memory record"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Post-sync detection: same SSH key under a new name in the pulled
+    /// device files counts as a rename only when the rename really
+    /// arrived in the git layer (old directory gone, new one present) —
+    /// an in-memory name that got ahead of the disk must not be reverted.
+    #[test]
+    fn synced_renames_detects_only_git_layer_renames() {
+        let (dir, home) = test_home("synced-renames");
+        let root = root_config_dir(&home);
+        let key = SshPublicKey::from("ssh-ed25519 AAAAlaptop");
+        let laptop = known_device("laptop", "ssh-ed25519 AAAAlaptop", "AAAApinned");
+        let thinkpad = known_device("thinkpad", "ssh-ed25519 AAAAlaptop", "AAAApinned");
+        let mut state = test_state("laptop", "alice");
+        state_with_known(&mut state, &thinkpad);
+        let mut old = HashMap::new();
+        old.insert(key.clone(), laptop.clone());
+
+        // Nothing in the git layer yet: no rename counted.
+        assert!(state.synced_renames(&old, &root).is_empty());
+
+        // The rename arrived: devices/thinkpad/device.json present, the old
+        // directory gone.
+        write_device_json(&root.join(GIT_DIR), "thinkpad", &key, None);
+        assert_eq!(
+            state.synced_renames(&old, &root),
+            vec![(key.clone(), "laptop".to_string(), "thinkpad".to_string())]
+        );
+
+        // The old directory still in git/: the rename did not arrive (the
+        // in-memory name merely got ahead of the disk via a beacon) — not
+        // counted, so the ssh block is not reverted.
+        let old_dir = root.join(GIT_DIR).join("devices").join("laptop");
+        std::fs::create_dir_all(&old_dir).unwrap();
+        std::fs::write(old_dir.join(DEVICE_FILE), "{}").unwrap();
+        assert!(state.synced_renames(&old, &root).is_empty());
+
+        // Same name on both sides: not a rename.
+        let mut old_same = HashMap::new();
+        old_same.insert(key.clone(), thinkpad.clone());
+        std::fs::remove_dir_all(&old_dir).unwrap();
+        assert!(state.synced_renames(&old_same, &root).is_empty());
+
+        // A key unknown to `old` (newly added device): not a rename.
+        assert!(state.synced_renames(&HashMap::new(), &root).is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     fn queued_peer(state: &mut InteractiveState, key: &SshPublicKey, fingerprint: &str) {
         state.pending_devices.push_back(BeaconDevice {
             name: "peer".to_string(),
@@ -3411,6 +3715,68 @@ mod tests {
         assert!(!state.rename_local(&ctx, "brand-new-name".to_string()));
         assert!(state.local_rename.is_none());
         assert_eq!(state.exit_label, "quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_rename_suggests_the_current_name_not_old_dash_2() {
+        let (dir, home) = test_home("rename-suggest-current");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false;
+        // The local device is in the shared configuration: its own
+        // devices/testhost/device.json makes the current name count as
+        // taken — by the device itself.
+        let root = root_config_dir(&home);
+        write_device_json(&root.join(GIT_DIR), "testhost", &key, None);
+        assert!(
+            device_name_taken("testhost", &home, &ssh_config),
+            "the current name counts as taken by the device itself"
+        );
+
+        let mut state = test_state("testhost", "alice");
+        let mut ui = ui::Ui::start(true);
+        assert!(!state.handle_action(&ctx, &mut ui, Action::RenameLocal));
+        assert_eq!(
+            state.local_rename.as_deref(),
+            Some("testhost"),
+            "the suggestion is the current name, so an empty answer keeps it"
+        );
+
+        // The question renders with that suggestion.
+        match state.current_question(&ctx, false) {
+            Question::Rename(_, name, suggested) => {
+                assert_eq!(name, "testhost");
+                assert_eq!(suggested, "testhost");
+            }
+            other => panic!("expected Rename, got '{}'", other.def().title),
+        }
+
+        // An empty answer submits the suggestion: a no-op, not a rename to
+        // testhost-2, and the session keeps running.
+        assert!(!state.rename_local(&ctx, "testhost".to_string()));
+        assert!(state.local_rename.is_none());
+        assert_eq!(state.exit_label, "quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_rename_reasks_with_the_current_name_after_an_invalid_name() {
+        let (dir, home) = test_home("rename-invalid-suggest");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false;
+        let root = root_config_dir(&home);
+        write_device_json(&root.join(GIT_DIR), "testhost", &key, None);
+
+        let mut state = test_state("testhost", "alice");
+        state.local_rename = Some("testhost-2".to_string());
+        // An invalid name re-asks; the new suggestion is the current name
+        // (empty = keep it), not `<old>-2`.
+        assert!(!state.rename_local(&ctx, "bad name".to_string()));
+        assert_eq!(state.local_rename.as_deref(), Some("testhost"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
