@@ -10,6 +10,20 @@ use std::path::Path;
 // ~/.ssh/config
 // ============================================================
 
+/// Read the ssh config file. A missing file reads as empty (first run,
+/// before regroup wrote any block); any other read error (permissions,
+/// I/O) is propagated instead of being silently treated as an empty file.
+fn read_config(path: &Path) -> io::Result<String> {
+    match fs::read_to_string(path) {
+        Ok(content) => Ok(content),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(String::new()),
+        Err(e) => Err(io::Error::new(
+            e.kind(),
+            format!("cannot read {}: {}", path.display(), e),
+        )),
+    }
+}
+
 /// Replaces ONLY the "Host <name>" block; all other blocks are preserved
 /// (e.g. github.com). Idempotent: running it twice yields the same file.
 ///
@@ -34,7 +48,7 @@ pub fn update_block(
     user: Option<&str>,
     identity_files: &[String],
 ) -> io::Result<()> {
-    let old = fs::read_to_string(path).unwrap_or_default();
+    let old = read_config(path)?;
     let mut kept = String::new();
     let mut in_block = false;
     for line in old.lines() {
@@ -82,7 +96,7 @@ pub fn update_block(
 /// used by an existing block (see device_name_taken), so a block bearing a
 /// known device's name was necessarily written by regroup.
 pub fn remove_block(path: &Path, name: &str) -> io::Result<bool> {
-    let old = fs::read_to_string(path).unwrap_or_default();
+    let old = read_config(path)?;
     let mut kept = String::new();
     let mut in_block = false;
     let mut found = false;
@@ -131,7 +145,7 @@ pub fn has_foreign_host(ssh_content: &str, name: &str, except: &str) -> bool {
 /// Used when the local device is renamed: its ~/.ssh/config alias (if the
 /// user keeps one for the device itself) must follow the new name.
 pub fn rename_block(path: &Path, old: &str, new: &str) -> io::Result<bool> {
-    let content = fs::read_to_string(path).unwrap_or_default();
+    let content = read_config(path)?;
     let mut out = String::new();
     let mut found = false;
     for line in content.lines() {
@@ -313,5 +327,26 @@ mod tests {
         ));
         // "keep" belongs to another block.
         assert!(has_foreign_host(content, "keep", "laptop"));
+    }
+
+    #[test]
+    fn missing_config_file_reads_as_empty() {
+        // No config file written: update_block creates it from scratch.
+        let (dir, path) = test_config("missing");
+        assert!(!path.exists());
+        update_block(&path, "laptop", "2.2.2.2", 22, false, None, &[]).unwrap();
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("Host laptop\n    HostName 2.2.2.2\n"));
+
+        // remove_block / rename_block on a missing file find nothing and
+        // do not create the file.
+        let (dir2, path2) = test_config("missing2");
+        assert!(!remove_block(&path2, "laptop").unwrap());
+        assert!(!path2.exists());
+        assert!(!rename_block(&path2, "laptop", "thinkpad").unwrap());
+        assert!(!path2.exists());
+
+        let _ = fs::remove_dir_all(&dir);
+        let _ = fs::remove_dir_all(&dir2);
     }
 }

@@ -60,10 +60,20 @@ fn run_live(mut cmd: Command) -> io::Result<Output> {
         move || pump(&mut child_err, &mut io::stderr(), &acc)
     });
     let status = child.wait()?;
-    let _ = pump_out.join();
-    let _ = pump_err.join();
-    let stdout = std::mem::take(&mut *out_acc.lock().unwrap());
-    let stderr = std::mem::take(&mut *err_acc.lock().unwrap());
+    // A panicked pump thread would leave its accumulator poisoned; surface
+    // that as an error instead of panicking on the lock below. A pump I/O
+    // error (e.g. our own stdout closed) does not fail the command itself,
+    // so it is ignored as before.
+    let out_result = pump_out
+        .join()
+        .map_err(|_| io::Error::other("stdout pump thread panicked"))?;
+    let err_result = pump_err
+        .join()
+        .map_err(|_| io::Error::other("stderr pump thread panicked"))?;
+    let _ = out_result;
+    let _ = err_result;
+    let stdout = std::mem::take(&mut *out_acc.lock().expect("pump threads joined without panic"));
+    let stderr = std::mem::take(&mut *err_acc.lock().expect("pump threads joined without panic"));
     record_lines(&stdout);
     record_lines(&stderr);
     Ok(Output {
@@ -84,7 +94,9 @@ fn pump(src: &mut impl Read, sink: &mut impl Write, acc: &Mutex<Vec<u8>>) -> io:
         }
         sink.write_all(&buf[..n])?;
         sink.flush()?;
-        acc.lock().unwrap().extend_from_slice(&buf[..n]);
+        acc.lock()
+            .map_err(|_| io::Error::other("output accumulator mutex poisoned"))?
+            .extend_from_slice(&buf[..n]);
     }
     Ok(())
 }

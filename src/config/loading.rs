@@ -34,7 +34,7 @@ fn die(msg: &str) -> ! {
 /// Print a warning message only once per execution
 fn warn(msg: &str) {
     let tracker = WARNING_TRACKER.get_or_init(|| Mutex::new(HashSet::new()));
-    let mut tracker = tracker.lock().unwrap();
+    let mut tracker = tracker.lock().expect("WARNING_TRACKER mutex poisoned");
     if tracker.insert(msg.to_string()) {
         crate::ui::log(&format!("WARNING: {}", msg));
     }
