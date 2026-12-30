@@ -574,8 +574,9 @@ impl InteractiveState {
         } else if let Some((device, suggested)) = &self.rename_state {
             Question::rename(device.name.clone(), suggested.clone())
         } else if let Some(suggested) = &self.local_rename {
-            // The local device is being renamed (key 'n' on the localhost
-            // row): the question shows the current name and the suggestion.
+            // This device is being renamed (key 'n' on the localhost row —
+            // the shared name, not a machine-local change): the question
+            // shows the current name and the suggestion.
             Question::rename(ctx.local_name.to_string(), suggested.clone())
         } else if let Some(device) = self.confirm_add_device() {
             Question::confirm_device_key(
@@ -1020,8 +1021,9 @@ impl InteractiveState {
             Action::RejectKey => self.reject_selected_key(ctx),
             Action::Rename(name) => {
                 // The rename question is shared by two flows: a detected
-                // device whose name is taken (rename_state) and the local
-                // device (local_rename, key 'n' on the localhost row).
+                // device whose name is taken (rename_state) and this
+                // device (local_rename — the shared name; key 'n' on the
+                // localhost row).
                 if self.rename_state.is_some() {
                     self.rename(ctx, name);
                 } else if self.local_rename.is_some() {
@@ -1581,10 +1583,11 @@ impl InteractiveState {
         self.add_device(ctx, device, name);
     }
 
-    /// The user picked a new name for the local device (key 'n' on the
-    /// localhost row). Only the local device may be renamed — a device only
-    /// writes inside its own `devices/<name>/` directory. A name that is
-    /// invalid or taken as well re-asks with a fresh suggestion. Returns
+    /// The user picked a new name for this device (the shared name;
+    /// key 'n' on the localhost row). Only the local device may be renamed
+    /// — a device only writes inside its own `devices/<name>/` directory.
+    /// A name that is invalid or taken as well re-asks with a fresh
+    /// suggestion. Returns
     /// true when the session should end: the rename was applied, and the
     /// next start resolves the device under its new name (by SSH key), so
     /// the in-session `local_name` is stale from here on.
@@ -1623,7 +1626,7 @@ impl InteractiveState {
         match rename_local_device(ctx.home, ctx.ssh_config, ctx.local_name, &name) {
             Ok(()) => {
                 ui::log(&format!(
-                    "  - Renamed {} to {} — devices/{}/ moved and committed in the git layer, ~/.ssh/config Host alias updated — restart regroup to use the new name",
+                    "  - Renamed {} to {} — shared name: devices/{}/ moved and committed in the git layer (peers follow on the next sync, beacons announce it); ~/.ssh/config Host alias and tmp/ overlay stay local to this machine — restart regroup to use the new name",
                     ctx.local_name, name, name
                 ));
                 self.exit_label = "restart";

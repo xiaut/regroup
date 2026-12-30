@@ -130,7 +130,7 @@ pub enum Action {
     SkipCurrent,    // Skip front of pending queue (plain mode)
     TrustKey,       // Trust the new signing key of the selected `── new signing key ──` row ('t')
     RejectKey,      // Reject it ('n') — row actions, never a blocking question
-    RenameLocal,    // Open the rename question for the local device ('n' on the localhost row)
+    RenameLocal,    // Open the rename question for this device — the shared name ('n' on the localhost row)
     Rename(String),
     SkipRename,
     DeleteMode,
@@ -340,7 +340,7 @@ every user of it:
 | Key | Action |
 |-----|--------|
 | `a` or `r` | Add / remove the local device to/from the shared configuration (depending on its membership) |
-| `n` | Rename the local device (only offered when it is in the shared configuration — only the local device may be renamed): moves `devices/<name>/` in the git layer, commits, and renames the `~/.ssh/config` Host alias |
+| `n` | Rename this device — the **shared name** (only offered on the localhost row when it is in the shared configuration; only the local device may be renamed): moves `devices/<name>/` in the git layer and commits (peers follow on the next sync, beacons announce the new name); only the `~/.ssh/config` Host alias and the `tmp/` overlay stay local to this machine |
 | `Right` or `Enter` | Open the Users sub-panel of the local device (only when the device has at least one user) |
 
 No add-user key on the localhost row: a temporary user configures an
@@ -421,6 +421,13 @@ blocking question prompt; the decision is taken from the row:
 | Type new name | Rename device |
 | `Enter` | Accept suggestion |
 | `Esc` | Skip rename |
+
+When the prompt comes from the localhost row (key `n`), the new name is
+the device's **shared name**, not a machine-local change: `devices/<name>/`
+is moved and committed in the git layer (peers follow on the next sync,
+beacons announce the new name). Only the `~/.ssh/config` Host alias and
+the `tmp/` overlay stay local to this machine — "local" is reserved for
+non-synced data (`tmp/`, `settings.json`, the ssh alias).
 
 ## Styling
 
