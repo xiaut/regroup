@@ -55,6 +55,11 @@ includes at least:
   (`Device <name> unreachable`).
 - **No-ops** — `Nothing to wipe: ... does not exist.`, no git remotes
   configured, nothing to commit, connection already exists.
+- **`tmp/` overlay activity** — every write into `tmp/` (device placeholder,
+  temporary user), every purge of a stale `tmp/` copy and every delete touching
+  the overlay is logged as a `  - tmp/ overlay: ...` line, so phantom entries
+  (e.g. left behind by an interrupted add-user flow) are explainable from the
+  Logs pane.
 - **Per-remote sync results** — `  - pulled from <remote>` /
   `  - pushed to <remote>` are always logged for every remote.
 

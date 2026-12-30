@@ -762,13 +762,9 @@ pub fn sync_git(home: &str, temp_users: &HashMap<String, String>, scope: &SyncSc
 
     // Eager purge: a successful sync (or the confirmation above) may have
     // brought the authoritative counterpart of tmp/ overlay files — drop
-    // the now-stale tmp/ copies.
-    let purged = crate::config::proxy::purge_tmp_overlaps(&root);
-    if purged > 0 {
-        crate::ui::log(&format!(
-            "  - purged {purged} stale tmp/ file(s) now present in git/"
-        ));
-    }
+    // the now-stale tmp/ copies. Each purged file is logged by the proxy
+    // itself (per-file `tmp/ overlay:` lines).
+    crate::config::proxy::purge_tmp_overlaps(&root);
 
     // A pull may have brought device files for devices we did not know yet:
     // configure their remotes so the next sync reaches them too.
