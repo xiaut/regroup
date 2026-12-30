@@ -5,8 +5,8 @@
 # per TODO/<name>.md (excluding TODO/README.md), named <name>, running the
 # single-TODO vibe command from the repo root. A window closes when its
 # vibe session ends (tmux default: remain-on-exit is off).
-# Not listed in the AGENTS.md §8 table — that table covers the recurring
-# §1–§6 processes (§8); this utility is documented in TODO/README.md.
+# Not listed in the AGENTS.md §8 table (recurring §1–§6 processes only, §8);
+# documented in scripts/README.md.
 # Usage: scripts/todo-tmux.sh   (run from anywhere inside the repo)
 set -euo pipefail
 

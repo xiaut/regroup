@@ -26,7 +26,7 @@ Two paths, both referencing a TODO **by name only** — `<name>` is the file nam
 - **A bunch of TODOs** — one script command attaches to the repo's TODO tmux session if it already exists (`<repo>-todos`, e.g. `regroup-todos`), otherwise creates it with one window per TODO entry — one window per `TODO/<name>.md` (excluding `TODO/README.md`), named `<name>`, each running the command above from the repo root; a window closes when its vibe session ends:
 
   ```bash
-  scripts/todo-tmux.sh   # run from anywhere inside the repo
+  scripts/todo-tmux.sh   # run from anywhere inside the repo (documented in scripts/README.md)
   ```
 
 The new session follows AGENTS.md §1–§4 on its own and reads the full instructions from the entry file. The PR that implements a TODO must also **delete `TODO/<name>.md`** in the same branch — the TODO removal is part of the PR, not a separate change.

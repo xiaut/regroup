@@ -117,7 +117,7 @@ S2–S4 automate the PR steps with `gh` (`gh pr create --draft`, `gh pr ready`, 
 
 PR naming rule: the draft PR opened by S3 is named after the commit — the first line of the commit message becomes the PR title, the remaining lines the PR body. So write the commit message as a one-line subject followed by the description.
 
-Not every script under `scripts/` belongs in the table above — it lists the recurring §1–§6 processes only. One-off utilities are documented where they are used instead: `scripts/todo-tmux.sh` (one tmux window per TODO entry) is documented in `TODO/README.md` → "Spinning up work on TODOs", not here.
+Not every script under `scripts/` belongs in the table above — it lists the recurring §1–§6 processes only. The other scripts are documented in `scripts/README.md`.
 
 ## 9. Testing `receive-*` Commands — Install the Branch Under Test on PATH
 
