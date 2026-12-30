@@ -18,10 +18,13 @@ fi
 # 3. Remove the worktree.
 git -C "$root" worktree remove "$root/.worktrees/$name"
 git -C "$root" worktree prune
-# 4. Delete the remote branch only if its content is fully in origin/main.
+# 4. Delete the branch — local and remote — only if its content is fully in origin/main.
 #    git cherry can show '+' after a squash merge, so gate on an empty diff instead (§6).
 if [ -n "$(git -C "$root" diff origin/main "$branch")" ]; then
   echo "branch $branch still differs from origin/main; keeping it (§6)" >&2
   exit 1
 fi
+# Local first: deletable only now that the worktree (step 3) is gone, and -D because
+# a squash merge leaves the branch a non-ancestor of main even when the diff is empty.
+git -C "$root" branch -D "$branch"
 git -C "$root" push origin --delete "$branch"
