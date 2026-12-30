@@ -15,10 +15,18 @@ Context-free work — a fix or improvement that would need a new PR but does not
 
 ## Spinning up work on TODOs
 
-End the handing-off reply with a ready-to-use command that opens a **new session**, referencing the TODO **by name only** — `<name>` is the file name, so never reference an entry by list position:
+Two paths, both referencing a TODO **by name only** — `<name>` is the file name, so never reference an entry by list position:
 
-```bash
-vibe "Work on the TODO '<name>' in TODO/<name>.md"   # run from the repo root
-```
+- **A single TODO** — end the handing-off reply with a ready-to-use command that opens a **new session**:
+
+  ```bash
+  vibe "Work on the TODO '<name>' in TODO/<name>.md"   # run from the repo root
+  ```
+
+- **A bunch of TODOs** — one script command attaches to the repo's TODO tmux session if it already exists (`<repo>-todos`, e.g. `regroup-todos`), otherwise creates it with one window per TODO entry — one window per `TODO/<name>.md` (excluding `TODO/README.md`), named `<name>`, each running the command above from the repo root; a window closes when its vibe session ends:
+
+  ```bash
+  scripts/todo-tmux.sh   # run from anywhere inside the repo
+  ```
 
 The new session follows AGENTS.md §1–§4 on its own and reads the full instructions from the entry file. The PR that implements a TODO must also **delete `TODO/<name>.md`** in the same branch — the TODO removal is part of the PR, not a separate change.
