@@ -392,7 +392,7 @@ mod tests {
     fn sample_device(name: &str) -> Device {
         Device {
             name: DeviceName::new(name.to_string()).unwrap(),
-            ssh_public_key: SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake"),
+            ssh_public_key: SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1)),
             signing_public_key: SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
             port: 22,
             port_explicit: false,

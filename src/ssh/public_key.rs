@@ -224,6 +224,65 @@ fn normalize_public_key(public_key: &str) -> Option<String> {
     }
 }
 
+/// Public-key algorithm names allowed in an OpenSSH public key line, including
+/// the certificate variants.
+const KNOWN_PUBLIC_KEY_TYPES: &[&str] = &[
+    "ssh-rsa",
+    "ssh-dss",
+    "ssh-ed25519",
+    "ecdsa-sha2-nistp256",
+    "ecdsa-sha2-nistp384",
+    "ecdsa-sha2-nistp521",
+    "sk-ssh-ed25519@openssh.com",
+    "sk-ecdsa-sha2-nistp256@openssh.com",
+    "ssh-rsa-cert-v01@openssh.com",
+    "ssh-dss-cert-v01@openssh.com",
+    "ssh-ed25519-cert-v01@openssh.com",
+    "ecdsa-sha2-nistp256-cert-v01@openssh.com",
+    "ecdsa-sha2-nistp384-cert-v01@openssh.com",
+    "ecdsa-sha2-nistp521-cert-v01@openssh.com",
+    "sk-ssh-ed25519-cert-v01@openssh.com",
+    "sk-ecdsa-sha2-nistp256-cert-v01@openssh.com",
+];
+
+/// Validate an SSH public key in OpenSSH authorized_keys wire format:
+/// `key_type base64_blob [comment]`.
+///
+/// Checks that the first token is a known key type, the second token is
+/// valid base64, and the decoded blob is SSH wire format whose first string
+/// (the embedded algorithm name) equals the key type. This is format
+/// validation only — whether the key material is cryptographically sound is
+/// checked later by ssh-keygen at fingerprint time. Presence-only checks
+/// used to let garbage like "ssh-rsa AAAA" into device files and beacons.
+pub fn is_valid_public_key(public_key: &str) -> bool {
+    use base64::Engine;
+
+    let parts: Vec<&str> = public_key.split_whitespace().collect();
+    // Exactly "key_type base64" or "key_type base64 comment": empty input,
+    // a missing blob, hostname prefixes and extra fields are all rejected.
+    if !(2..=3).contains(&parts.len()) {
+        return false;
+    }
+    let key_type = parts[0];
+    if !KNOWN_PUBLIC_KEY_TYPES.contains(&key_type) {
+        return false;
+    }
+    let blob = match base64::engine::general_purpose::STANDARD.decode(parts[1]) {
+        Ok(b) => b,
+        Err(_) => return false,
+    };
+    // The blob must start with an SSH string holding the algorithm name,
+    // and that name must match the key_type token.
+    if blob.len() < 4 {
+        return false;
+    }
+    let name_len = u32::from_be_bytes([blob[0], blob[1], blob[2], blob[3]]) as usize;
+    if blob.len() < 4 + name_len {
+        return false;
+    }
+    &blob[4..4 + name_len] == key_type.as_bytes()
+}
+
 /// Compute SHA256 fingerprint from a public key string (OpenSSH format)
 ///
 /// The public key should be in the format: "key_type key_base64"
@@ -553,5 +612,74 @@ pub fn verify_and_add_to_known_hosts(
         actual: first_served
             .map(|f| f.0)
             .unwrap_or_else(|| "unknown".to_string()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A syntactically valid ed25519 public key line, built from a real
+    /// verifying key so the blob is genuine SSH wire format.
+    fn ed25519_key_line(comment: Option<&str>) -> String {
+        use base64::Engine;
+        let signing_key = ed25519_dalek::SigningKey::from_bytes(&[7u8; 32]);
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&11u32.to_be_bytes());
+        blob.extend_from_slice(b"ssh-ed25519");
+        blob.extend_from_slice(&32u32.to_be_bytes());
+        blob.extend_from_slice(&signing_key.verifying_key().to_bytes());
+        let encoded = base64::engine::general_purpose::STANDARD.encode(&blob);
+        match comment {
+            Some(c) => format!("ssh-ed25519 {} {}", encoded, c),
+            None => format!("ssh-ed25519 {}", encoded),
+        }
+    }
+
+    /// A syntactically valid ssh-rsa line: string("ssh-rsa") + mpint(e) + mpint(n).
+    fn rsa_key_line() -> String {
+        use base64::Engine;
+        let mut blob = Vec::new();
+        blob.extend_from_slice(&7u32.to_be_bytes());
+        blob.extend_from_slice(b"ssh-rsa");
+        blob.extend_from_slice(&3u32.to_be_bytes());
+        blob.extend_from_slice(&[1, 0, 1]); // mpint e = 65537
+        blob.extend_from_slice(&4u32.to_be_bytes());
+        blob.extend_from_slice(&[0xC1, 0xB1, 0xA1, 0x91]); // mpint n
+        format!(
+            "ssh-rsa {}",
+            base64::engine::general_purpose::STANDARD.encode(&blob)
+        )
+    }
+
+    #[test]
+    fn valid_public_keys_are_accepted() {
+        assert!(is_valid_public_key(&ed25519_key_line(None)));
+        assert!(is_valid_public_key(&ed25519_key_line(Some("user@host"))));
+        assert!(is_valid_public_key(&rsa_key_line()));
+        // A short key body is still wire-format valid at the envelope level:
+        // the embedded algorithm name matches the key type token.
+        assert!(is_valid_public_key(
+            "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeKeyForTests"
+        ));
+    }
+
+    #[test]
+    fn malformed_public_keys_are_rejected() {
+        let good = ed25519_key_line(None);
+        let blob = good.split_whitespace().nth(1).unwrap();
+        for bad in [
+            "",
+            "   ",
+            "ssh-ed25519",                                        // missing blob
+            "ssh-ed25519 AAAA",                                    // blob too short for a type string
+            "ssh-ed25519 !!!not-base64!!!",                       // invalid base64
+            &format!("nosuchtype {}", blob),                       // unknown key type
+            &format!("ssh-rsa {}", blob),                         // blob says ssh-ed25519, token says ssh-rsa
+            &format!("host.example {} comment extra", blob),       // hostname prefix: 4 fields
+            &format!("ssh-ed25519 {} comment extra", blob),       // 4 fields
+        ] {
+            assert!(!is_valid_public_key(bad), "{bad:?} must be rejected");
+        }
     }
 }

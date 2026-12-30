@@ -154,3 +154,24 @@ impl From<&str> for SignatureB64 {
         Self(sig.to_string())
     }
 }
+
+/// Test-only helpers: build SSH public key lines in valid OpenSSH wire
+/// format (blob = string("ssh-ed25519") + string(32 key bytes)) so tests can
+/// produce keys that pass `public_key::is_valid_public_key`. The `seed`
+/// fills the 32 key bytes, so different seeds give different keys.
+#[cfg(test)]
+pub(crate) mod test_keys {
+    use base64::Engine;
+
+    pub fn ed25519(seed: u8) -> String {
+        let mut blob = Vec::with_capacity(51);
+        blob.extend_from_slice(&11u32.to_be_bytes());
+        blob.extend_from_slice(b"ssh-ed25519");
+        blob.extend_from_slice(&32u32.to_be_bytes());
+        blob.extend_from_slice(&[seed; 32]);
+        format!(
+            "ssh-ed25519 {}",
+            base64::engine::general_purpose::STANDARD.encode(&blob)
+        )
+    }
+}
