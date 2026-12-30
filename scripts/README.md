@@ -1,10 +1,25 @@
 # scripts/
 
-Automation for this repo. All scripts fail fast (`set -euo pipefail`) and stay inside the workdir.
+Automation for this repo. All scripts fail fast (`set -euo pipefail`) and stay inside the workdir. AGENTS.md §8 points here whenever a section mentions a script (S1–S5) or anything under `scripts/` is about to be run.
 
-- The recurring process scripts S1–S5 (AGENTS.md §1–§6) are documented in the AGENTS.md §8 table — run them instead of re-deriving the commands.
-- One-off utilities that are not part of those recurring processes are documented below — the AGENTS.md §8 table deliberately lists only S1–S5.
+## Recurring process scripts (AGENTS.md §1–§6)
+
+Run the script instead of re-deriving the commands:
+
+| ID | Script | Covers | Usage |
+|---|---|---|---|
+| S1 | `scripts/bootstrap.sh` | §1 + §2 | `scripts/bootstrap.sh` (anywhere in the repo) |
+| S2 | `scripts/new-work.sh` | §4 worktree + branch + push | `scripts/new-work.sh <worktree-name> <branch> [base-ref=main]` |
+| S3 | `scripts/first-commit.sh` | §4 commit + push + draft PR | `scripts/first-commit.sh "<commit message>"` (inside the worktree) |
+| S4 | `scripts/finish-pr.sh` | §4 ready-for-review + test reminders (only if accurate) | `scripts/finish-pr.sh` (inside `.worktrees/<name>`) |
+| S5 | `scripts/merged-cleanup.sh` | §6 post-merge cleanup | `scripts/merged-cleanup.sh <worktree-name> <branch>` (anywhere in the repo) |
+
+S2–S4 automate the PR steps with `gh` (`gh pr create --draft`, `gh pr ready`, `gh pr view`); `gh` must be authenticated on the machine running them. S5 deletes the remote branch only when `git diff origin/main <branch>` is empty.
+
+PR naming rule: the draft PR opened by S3 is named after the commit — the first line of the commit message becomes the PR title, the remaining lines the PR body. So write the commit message as a one-line subject followed by the description.
 
 ## One-off utilities
+
+Not part of the recurring §1–§6 processes, so not in the table above:
 
 - `todo-tmux.sh` — spin up work on a bunch of TODOs: attach to the repo's tmux session (`<repo>-todos`, e.g. `regroup-todos`) if it already exists, otherwise create it with one window per `TODO/<name>.md` (excluding `TODO/README.md`) — each window named `<name>` and running `vibe "Work on the TODO '<name>' in TODO/<name>.md"` from the repo root; a window closes when its vibe session ends. Usage: `scripts/todo-tmux.sh` (run from anywhere inside the repo). Workflow context: `TODO/README.md` → "Spinning up work on TODOs".
