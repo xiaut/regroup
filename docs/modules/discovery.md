@@ -92,6 +92,10 @@ For known devices (already in the configuration):
    question; its beacons are ignored until the user trusts (`t`) or
    rejects (`n`) the new key from its row
 3. The user's decision is stored in the interactive state
+4. If the beacon's name differs from the stored device name, the device
+   renamed itself: the interactive loop renames the device's
+   `~/.ssh/config` Host block (same detection after a git sync brings
+   `devices/<new>/device.json`)
 
 ## Local Identity
 

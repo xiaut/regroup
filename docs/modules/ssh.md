@@ -102,6 +102,20 @@ pub fn remove_block(ssh_config: &Path, name: &str) -> Result<bool, SshConfigErro
 
 Returns `true` if the block was removed, `false` if it didn't exist.
 
+### `rename_block()`
+
+Renames a Host pattern in place, preserving the block body (HostName,
+Port, User, IdentityFile, ...):
+
+```rust
+pub fn rename_block(ssh_config: &Path, old: &str, new: &str) -> Result<bool, SshConfigError>
+```
+
+Used when a device is renamed — locally by `rename_local_device()`, and
+for peers by `rename_peer_ssh_block()` when the same SSH key announces or
+syncs a new name. `has_foreign_host()` guards the rename: it refuses to
+merge the block into another `Host` line that already uses the new name.
+
 ## Known Hosts Management
 
 The `public_key.rs` module handles known_hosts verification:

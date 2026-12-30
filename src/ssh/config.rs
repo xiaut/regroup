@@ -108,6 +108,20 @@ pub fn remove_block(path: &Path, name: &str) -> io::Result<bool> {
     Ok(found)
 }
 
+/// Whether any `Host` line in `content` carries `name` without also
+/// carrying `except`: i.e. `name` is already used as a pattern by a block
+/// other than the one being renamed. Used to refuse a rename that would
+/// merge two blocks into one `Host` line's pattern list.
+pub fn has_foreign_host(ssh_content: &str, name: &str, except: &str) -> bool {
+    ssh_content.lines().any(|line| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        !words.is_empty()
+            && words[0] == "Host"
+            && words[1..].contains(&name)
+            && !words[1..].contains(&except)
+    })
+}
+
 /// Rename the `Host <old>` alias to `Host <new>` in ~/.ssh/config: the
 /// token is replaced inside the pattern list of every `Host` line that
 /// carries it, so the block body (HostName, Port, User, ...) and any other
@@ -280,5 +294,24 @@ mod tests {
         assert_eq!(fs::read_to_string(&path).unwrap(), before);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn has_foreign_host_detects_a_clashing_block_only() {
+        let content = "Host keep\n    HostName 1.1.1.1\n\nHost laptop\n    HostName 2.2.2.2\n\nHost multi laptop2 other\n    HostName 3.3.3.3\n";
+        // "thinkpad" is used by no other block.
+        assert!(!has_foreign_host(content, "thinkpad", "laptop"));
+        // "laptop2" is a pattern on a line that does not carry "laptop".
+        assert!(has_foreign_host(content, "laptop2", "laptop"));
+        // "laptop" itself is on the line carrying "laptop" — not foreign.
+        assert!(!has_foreign_host(content, "laptop", "laptop"));
+        // A multi-pattern line carrying BOTH names is not foreign either.
+        assert!(!has_foreign_host(
+            "Host old new\n    HostName 4.4.4.4\n",
+            "new",
+            "old"
+        ));
+        // "keep" belongs to another block.
+        assert!(has_foreign_host(content, "keep", "laptop"));
     }
 }
