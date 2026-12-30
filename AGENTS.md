@@ -12,7 +12,7 @@ git fetch --all --prune
 
 Do not create branches, worktrees, or PRs from stale local refs. After fetching, base your work on the up-to-date remote-tracking refs (e.g. `origin/<branch>`).
 
-Script S1 — `scripts/bootstrap.sh` (scripts/README.md) — bundles this fetch with §2.
+Script `scripts/bootstrap.sh` (scripts/README.md) — bundles this fetch with §2.
 
 ## 2. Load Project Context
 
@@ -25,7 +25,7 @@ cat Cargo.toml
 
 These commands give you the complete project structure and configuration that you need for every task — without them, you lack essential context. For additional documentation, see the `docs/` directory.
 
-Script S1 — `scripts/bootstrap.sh` (scripts/README.md) — runs §1 + §2 in one step.
+Script `scripts/bootstrap.sh` (scripts/README.md) — runs §1 + §2 in one step.
 
 ## 3. Specification Before Implementation
 
@@ -43,15 +43,15 @@ git worktree add .worktrees/<name> -b <branch> origin/<branch>
 
 Working outside the approved working directory triggers an "outside workdir" approval prompt to the developer; a worktree under `.worktrees/` stays inside the repo, so that approval is never asked.
 
-Script S2 — `scripts/new-work.sh <name> <branch> [base-ref]` (scripts/README.md) — worktree + branch + push in one step.
+Script `scripts/new-work.sh <name> <branch> [base-ref]` (scripts/README.md) — worktree + branch + push in one step.
 
 Rules:
 
 - Use a descriptive worktree name — the branch name or the PR number (e.g. `.worktrees/pr-42`)
 - `.worktrees/` is ignored via the committed `.gitignore`, so the main worktree's `git status` stays clean
 - Do all work for that branch/PR inside its worktree; do not check out branches in the main worktree
-- Push the branch and open the PR on the **first commit** — as a **draft** while the work is not ready — so every branch is backed by an open PR from the start. Script S3 — `scripts/first-commit.sh "<msg>"` (scripts/README.md) — commit with the required trailer + push + `gh pr create --draft` if missing
-- You — the agent — decide when the PR is ready for review: as soon as your work is done, mark the PR **ready for review** yourself (it must no longer be in a draft state) — do not leave it in draft and do not ask the developer to flip it for you. Script S4 — `scripts/finish-pr.sh` (scripts/README.md) — `gh pr ready` + prints the two test reminders below
+- Push the branch and open the PR on the **first commit** — as a **draft** while the work is not ready — so every branch is backed by an open PR from the start. Script `scripts/first-commit.sh "<msg>"` (scripts/README.md) — commit with the required trailer + push + `gh pr create --draft` if missing
+- You — the agent — decide when the PR is ready for review: as soon as your work is done, mark the PR **ready for review** yourself (it must no longer be in a draft state) — do not leave it in draft and do not ask the developer to flip it for you. Script `scripts/finish-pr.sh` (scripts/README.md) — `gh pr ready` + prints the two test reminders below
 - One (worktree, branch, PR) tuple per session: if more work is requested in the same session **and it needs this session's context**, reuse the same worktree and branch — and if that PR has already been merged, open a **new PR on the same branch**, never a second worktree/branch
 - **Hand off context-free work to a new session via the TODO folder**: a fix or improvement that would need a new PR but does **not** need this session's context — including anything unrelated or only slightly related to the current task — must not be started in this session (the one-tuple rule is enforced, not relaxed). Hand it off as a TODO entry in the `TODO/` folder — see `TODO/README.md` for TODO management (when to add an entry, how to write it, and how to spin up work on TODOs).
 - Keep the worktree in place while the PR is open so the developer can test
@@ -69,7 +69,7 @@ git pull && git switch <branch> && cargo run
 - The first one is printed only if the worktree exists at `.worktrees/<name>` **and** `cargo run` actually exercises this change; for a change `cargo run` cannot test (e.g. docs-only), print a one-line note instead of the command.
 - The second one is printed only if `<branch>` still exists and the same `cargo run` caveat applies; it is for the main checkout and stays the developer's call — never check out the branch there yourself.
 
-If neither reminder is accurate, end your reply without them. Script S4 — `scripts/finish-pr.sh` (scripts/README.md) — prints each reminder only when mechanically accurate (worktree and branch exist); whether `cargo run` exercises the change stays the agent's judgment.
+If neither reminder is accurate, end your reply without them. Script `scripts/finish-pr.sh` (scripts/README.md) — prints each reminder only when mechanically accurate (worktree and branch exist); whether `cargo run` exercises the change stays the agent's judgment.
 
 ## 5. Never Work Outside the Workdir — Temporary Files in `.vibe/tmp/`
 
@@ -95,7 +95,7 @@ When the PR is merged — or when the developer explicitly asks — and the bran
 
 Do not check out another branch in the main checkout — that stays the developer's call.
 
-Script S5 — `scripts/merged-cleanup.sh <name> <branch>` (scripts/README.md) — runs steps 1–4 in this order.
+Script `scripts/merged-cleanup.sh <name> <branch>` (scripts/README.md) — runs steps 1–4 in this order.
 
 ## 7. Reporting — Short Citations Only
 
@@ -103,7 +103,7 @@ The developer is considered to be aware of AGENTS.md. When you execute a rule, r
 
 ## 8. Scripts
 
-The recurring processes above are scripted under `scripts/` — run the script instead of re-deriving the commands. The script table lives in `scripts/README.md`: read it whenever a section above mentions a script (S1–S5), or before running anything under `scripts/`. All scripts fail fast (`set -euo pipefail`) and stay inside the workdir.
+The recurring processes above are scripted under `scripts/` — run the script instead of re-deriving the commands. The script table lives in `scripts/README.md`: read it whenever a section above mentions a script, or before running anything under `scripts/`. All scripts fail fast (`set -euo pipefail`) and stay inside the workdir.
 
 ## 9. Testing `receive-*` Commands — Install the Branch Under Test on PATH
 

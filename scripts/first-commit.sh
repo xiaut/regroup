@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# S3 — AGENTS.md §4: stage everything, commit with the required trailer, push,
+# AGENTS.md §4: stage everything, commit with the required trailer, push,
 # and open the draft PR if the branch does not have one yet.
-# PR naming rule (§8): the PR title is the commit subject — the first line of
-# the commit message; the remaining lines become the PR body.
+# PR naming rule (scripts/README.md): the PR title is the commit subject —
+# the first line of the commit message; the remaining lines become the PR body.
 # Usage: scripts/first-commit.sh "<commit message>"   (run inside the worktree)
 set -euo pipefail
 msg=${1:?usage: first-commit.sh "<commit message>"}

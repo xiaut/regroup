@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# S4 — AGENTS.md §4: mark the PR ready for review (the agent decides, do not
+# AGENTS.md §4: mark the PR ready for review (the agent decides, do not
 # leave it in draft) and print the two copy-paste test reminders — each one
 # only if accurate: the worktree exists for the first, the branch exists for
 # the second. Whether `cargo run` actually exercises the change is the agent's
