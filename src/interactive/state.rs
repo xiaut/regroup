@@ -948,8 +948,12 @@ impl InteractiveState {
                             ctx.local_name
                         ));
                     } else {
-                        self.local_rename =
-                            Some(unique_device_name(ctx.local_name, ctx.home, ctx.ssh_config));
+                        // Suggest the current name, so an empty answer keeps
+                        // it (`rename_local` treats name == local_name as a
+                        // no-op). `unique_device_name` cannot be used here:
+                        // the current name always counts as taken by the
+                        // device itself, so it would suggest `<old>-2`.
+                        self.local_rename = Some(ctx.local_name.to_string());
                     }
                 }
             }
@@ -1488,8 +1492,9 @@ impl InteractiveState {
             ui::log(&format!(
                 "  - '{name}' is not a valid device name (no whitespace, '/', '\\', '*', '?', '!' and not '.' or '..') — try again"
             ));
-            self.local_rename =
-                Some(unique_device_name(ctx.local_name, ctx.home, ctx.ssh_config));
+            // Re-ask with the current name as the suggestion (empty = keep
+            // it), not `<old>-2` — see Action::RenameLocal above.
+            self.local_rename = Some(ctx.local_name.to_string());
             return false;
         }
         if device_name_taken(&name, ctx.home, ctx.ssh_config) {
@@ -3411,6 +3416,68 @@ mod tests {
         assert!(!state.rename_local(&ctx, "brand-new-name".to_string()));
         assert!(state.local_rename.is_none());
         assert_eq!(state.exit_label, "quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_rename_suggests_the_current_name_not_old_dash_2() {
+        let (dir, home) = test_home("rename-suggest-current");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false;
+        // The local device is in the shared configuration: its own
+        // devices/testhost/device.json makes the current name count as
+        // taken — by the device itself.
+        let root = root_config_dir(&home);
+        write_device_json(&root.join(GIT_DIR), "testhost", &key, None);
+        assert!(
+            device_name_taken("testhost", &home, &ssh_config),
+            "the current name counts as taken by the device itself"
+        );
+
+        let mut state = test_state("testhost", "alice");
+        let mut ui = ui::Ui::start(true);
+        assert!(!state.handle_action(&ctx, &mut ui, Action::RenameLocal));
+        assert_eq!(
+            state.local_rename.as_deref(),
+            Some("testhost"),
+            "the suggestion is the current name, so an empty answer keeps it"
+        );
+
+        // The question renders with that suggestion.
+        match state.current_question(&ctx, false) {
+            Question::Rename(_, name, suggested) => {
+                assert_eq!(name, "testhost");
+                assert_eq!(suggested, "testhost");
+            }
+            other => panic!("expected Rename, got '{}'", other.def().title),
+        }
+
+        // An empty answer submits the suggestion: a no-op, not a rename to
+        // testhost-2, and the session keeps running.
+        assert!(!state.rename_local(&ctx, "testhost".to_string()));
+        assert!(state.local_rename.is_none());
+        assert_eq!(state.exit_label, "quit");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_rename_reasks_with_the_current_name_after_an_invalid_name() {
+        let (dir, home) = test_home("rename-invalid-suggest");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false;
+        let root = root_config_dir(&home);
+        write_device_json(&root.join(GIT_DIR), "testhost", &key, None);
+
+        let mut state = test_state("testhost", "alice");
+        state.local_rename = Some("testhost-2".to_string());
+        // An invalid name re-asks; the new suggestion is the current name
+        // (empty = keep it), not `<old>-2`.
+        assert!(!state.rename_local(&ctx, "bad name".to_string()));
+        assert_eq!(state.local_rename.as_deref(), Some("testhost"));
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
