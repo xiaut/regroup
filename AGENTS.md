@@ -61,7 +61,7 @@ Rules:
      vibe "Work on the TODO '<name>' in TODO/<name>.md"   # run from the repo root
      ```
 
-  The new session follows §1–§4 on its own, reads the full instructions from the TODO entry file in the `TODO/` folder, and gets its own (worktree, branch, PR) tuple. The PR that implements the TODO must also **delete `TODO/<name>.md`** in the same branch — the TODO removal is part of the PR, not a separate change. Entries that predate the folder and are still listed in the legacy `TODO.md` are removed from that file as before.
+  The new session follows §1–§4 on its own, reads the full instructions from the TODO entry file in the `TODO/` folder, and gets its own (worktree, branch, PR) tuple. The PR that implements the TODO must also **delete `TODO/<name>.md`** in the same branch — the TODO removal is part of the PR, not a separate change.
 - Keep the worktree in place while the PR is open so the developer can test
 
 When you are done, end with the two test reminders below **only if they are accurate** — verify before printing and omit or adapt any that is not — and fill in the real worktree name and branch name:
