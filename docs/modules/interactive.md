@@ -215,8 +215,8 @@ Row actions on an added device of the `── new signing key ──` group (key
 
 | Action | Behavior |
 |--------|----------|
-| `RenameLocal` | Open the rename question for the local device ('n' on the localhost row, only when it is in the shared configuration) — only the local device may be renamed |
-| `Rename(name)` | Submit the typed name: renames the pending detected device, or the local device (moves `devices/<name>/` in the git layer, commits, updates the `~/.ssh/config` Host alias; the session ends so the next start uses the new name) |
+| `RenameLocal` | Open the rename question for this device — the shared name ('n' on the localhost row, only when it is in the shared configuration; only the local device may be renamed) |
+| `Rename(name)` | Submit the typed name: renames the pending detected device, or this device — the shared name (moves `devices/<name>/` in the git layer, commits, so peers follow on the next sync; only the `~/.ssh/config` Host alias and the `tmp/` overlay stay local to this machine; the session ends so the next start uses the new name) |
 | `SkipRename` | Cancel rename prompt |
 
 ### Delete Actions
