@@ -336,6 +336,64 @@ pub fn load_device_connections(
     Ok(result)
 }
 
+/// Rewrite the connection files of a renamed device in `dir` (the device's
+/// `connections/` directory after the rename): every file still records the
+/// old name in `from_device`/`to_device`, and `load_device_connections`
+/// would reject them under the new name ("does not involve this device").
+/// Both fields are rewritten and the file is moved when the naming rule
+/// yields a different name (the renamed device is the local member of every
+/// file in its own directory, so the name usually stays the same).
+///
+/// Files that do not involve `old_device` and files that cannot be read or
+/// parsed are left untouched and reported in the returned warnings.
+pub fn rename_device_in_connections(
+    dir: &Path,
+    old_device: &str,
+    new_device: &str,
+) -> io::Result<Vec<String>> {
+    let mut warnings = Vec::new();
+    if !dir.exists() {
+        return Ok(warnings);
+    }
+    for entry in fs::read_dir(dir)? {
+        let path = entry?.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("json") || !path.is_file() {
+            continue;
+        }
+        let content = match fs::read_to_string(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                warnings.push(format!("{}: cannot read: {e}", path.display()));
+                continue;
+            }
+        };
+        let mut conn: Connection = match serde_json::from_str(&content) {
+            Ok(c) => c,
+            Err(e) => {
+                warnings.push(format!("{}: invalid JSON: {e}", path.display()));
+                continue;
+            }
+        };
+        if conn.from_device != old_device && conn.to_device != old_device {
+            continue;
+        }
+        if conn.from_device == old_device {
+            conn.from_device = new_device.to_string();
+        }
+        if conn.to_device == old_device {
+            conn.to_device = new_device.to_string();
+        }
+        let new_path = dir.join(conn.filename_for(new_device).ok_or_else(|| {
+            io::Error::other("the renamed device is not part of the connection")
+        })?);
+        fs::write(&new_path, serde_json::to_string_pretty(&conn)?)?;
+        if new_path != path {
+            fs::remove_file(&path)?;
+        }
+    }
+    Ok(warnings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -485,5 +543,70 @@ mod tests {
             "k", "p", "t",
         );
         assert_eq!(conn.filename_for("ordi").unwrap(), "we_ird_user->bob@la_ptop.json");
+    }
+
+    #[test]
+    fn rename_device_rewrites_the_connection_files_in_place() {
+        let dir = temp_dir("rename");
+        // The device directory already moved to the new name; its
+        // connection files still carry the old name.
+        let conn_dir = dir.join("devices/thinkpad/connections");
+        fs::create_dir_all(&conn_dir).unwrap();
+        let out = Connection::new("alice", "testhost", "bob", "laptop", "k1", "/p1", "t");
+        let inc = Connection::new("bob", "laptop", "alice", "testhost", "k2", "/p2", "t");
+        fs::write(
+            conn_dir.join("alice->bob@laptop.json"),
+            serde_json::to_string_pretty(&out).unwrap(),
+        )
+        .unwrap();
+        fs::write(
+            conn_dir.join("bob@laptop->alice.json"),
+            serde_json::to_string_pretty(&inc).unwrap(),
+        )
+        .unwrap();
+        // A file not involving the renamed device and a broken file must be
+        // left untouched and reported.
+        let foreign = Connection::new("x", "phone", "y", "laptop", "k3", "/p3", "t");
+        fs::write(
+            conn_dir.join("x@phone->y.json"),
+            serde_json::to_string_pretty(&foreign).unwrap(),
+        )
+        .unwrap();
+        fs::write(conn_dir.join("broken.json"), "not json").unwrap();
+
+        let warnings = rename_device_in_connections(&conn_dir, "testhost", "thinkpad").unwrap();
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("broken.json"));
+
+        // File names are unchanged (the renamed device is the local member
+        // of its own files), the JSON now carries the new name.
+        let out2: Connection = serde_json::from_str(
+            &fs::read_to_string(conn_dir.join("alice->bob@laptop.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(out2.from_device, "thinkpad");
+        assert_eq!(out2.to_device, "laptop");
+        let inc2: Connection = serde_json::from_str(
+            &fs::read_to_string(conn_dir.join("bob@laptop->alice.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(inc2.from_device, "laptop");
+        assert_eq!(inc2.to_device, "thinkpad");
+        let foreign2: Connection = serde_json::from_str(
+            &fs::read_to_string(conn_dir.join("x@phone->y.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(foreign2, foreign);
+        assert!(conn_dir.join("broken.json").exists());
+
+        // Under the new name the device's own connections load cleanly; the
+        // foreign and broken files surface as warnings.
+        let loaded = load_device_connections(&dir, "thinkpad").unwrap();
+        assert_eq!(loaded.outgoing.len(), 1);
+        assert_eq!(loaded.outgoing[0].from_device, "thinkpad");
+        assert_eq!(loaded.incoming.len(), 1);
+        assert_eq!(loaded.incoming[0].to_device, "thinkpad");
+        assert_eq!(loaded.warnings.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 }
