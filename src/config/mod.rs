@@ -14,7 +14,7 @@
 // ============================================================
 
 pub mod name;
-pub use name::DeviceName;
+pub use name::{valid_device_name, DeviceName};
 
 /// Represents a device in the network
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]

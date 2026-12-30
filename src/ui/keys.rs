@@ -450,14 +450,25 @@ mod tests {
         assert_eq!(resolve(not_added, KeyCode::Char('r')), None);
         assert!(bindings(not_added).iter().any(|b| b.key == KeyCode::Char('a')));
         // In the shared configuration: 'r' removes it, 'a'/'d' do nothing
-        // ('d' delete stays reserved for added devices).
+        // ('d' delete stays reserved for added devices), and 'n' renames
+        // the local device (only it may be renamed — ownership rule).
         let added = ctx(true);
         assert_eq!(
             resolve(added, KeyCode::Char('r')),
             Some(KeyResolution::Action(Action::RemoveLocalFromConfig))
         );
+        assert_eq!(
+            resolve(added, KeyCode::Char('n')),
+            Some(KeyResolution::Action(Action::RenameLocal)),
+            "n renames the local row when it is in the shared configuration"
+        );
+        assert!(bindings(added).iter().any(|b| b.key == KeyCode::Char('n')));
         assert_eq!(resolve(added, KeyCode::Char('a')), None);
         assert_eq!(resolve(added, KeyCode::Char('d')), None);
+        // Not in the shared configuration: no rename key — there is no
+        // devices/<name>/ directory to rename yet.
+        assert_eq!(resolve(not_added, KeyCode::Char('n')), None);
+        assert!(!bindings(not_added).iter().any(|b| b.key == KeyCode::Char('n')));
         // Both variants keep the users entry keys; the global actions
         // (sync, wipe, setup-cd), the added-row delete and any add-user
         // key stay off the local row — a temporary user configures an
@@ -506,6 +517,33 @@ mod tests {
         );
         assert_eq!(resolve(added_row, KeyCode::Char('w')), None);
         assert_eq!(resolve(added_row, KeyCode::Char('c')), None);
+    }
+
+    #[test]
+    fn local_row_rename_key_in_both_users_variants() {
+        use crate::ui::types::DeviceSection;
+        // Key 'n' opens the rename question on the localhost row whenever
+        // the local device is in the shared configuration — with and
+        // without users on it.
+        for has_users in [false, true] {
+            let ctx = Context::Pane {
+                focus: NavFocus::Devices,
+                depth: Some(NavDepth::Selected),
+                keys_ctx: PaneKeyCtx {
+                    selected_section: Some(DeviceSection::Local),
+                    local_in_config: true,
+                    user_external: false,
+                    has_users,
+                    selected_new_key: false,
+                },
+            };
+            assert_eq!(
+                resolve(ctx, KeyCode::Char('n')),
+                Some(KeyResolution::Action(Action::RenameLocal)),
+                "n on the added local row (has_users={has_users})"
+            );
+            assert!(bindings(ctx).iter().any(|b| b.key == KeyCode::Char('n')));
+        }
     }
 
     #[test]
@@ -737,8 +775,10 @@ mod tests {
         assert_eq!(resolve(pinned, KeyCode::Char('n')), None);
         assert!(!bindings(pinned).iter().any(|b| b.key == KeyCode::Char('t')));
         // 't' is never offered on the local or detected rows, whatever
-        // the flag; on the local row 'n' is not offered either (on a
-        // detected row 'n' keeps its own meaning: ignore).
+        // the flag. On the local row 'n' is not the reject key — it is the
+        // rename key (only offered when the local device is in the shared
+        // configuration); on a detected row 'n' keeps its own meaning:
+        // ignore.
         for section in [DeviceSection::Local, DeviceSection::Detected] {
             let ctx = Context::Pane {
                 focus: NavFocus::Devices,
@@ -764,7 +804,25 @@ mod tests {
                 selected_new_key: true,
             },
         };
-        assert_eq!(resolve(local, KeyCode::Char('n')), None);
+        assert_eq!(
+            resolve(local, KeyCode::Char('n')),
+            Some(KeyResolution::Action(Action::RenameLocal)),
+            "on the local row 'n' renames, never rejects a key"
+        );
+        // ... but not when the local device is not in the shared
+        // configuration (nothing to rename yet).
+        let local_not_added = Context::Pane {
+            focus: NavFocus::Devices,
+            depth: Some(NavDepth::Selected),
+            keys_ctx: PaneKeyCtx {
+                selected_section: Some(DeviceSection::Local),
+                local_in_config: false,
+                user_external: false,
+                has_users: true,
+                selected_new_key: true,
+            },
+        };
+        assert_eq!(resolve(local_not_added, KeyCode::Char('n')), None);
         let detected = Context::Pane {
             focus: NavFocus::Devices,
             depth: Some(NavDepth::Selected),

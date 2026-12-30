@@ -18,8 +18,8 @@ use std::time::Duration;
 
 use crate::cli::{NameConflict,
     add_device_to_config, add_local_device_to_config, device_name_taken, die, find_name_conflicts,
-    remove_device, remove_local_device_from_config, remove_local_traces, setup_cd,
-    shell_rc_file, sync_git, SyncScope, trust_new_signing_key, unique_device_name,
+    remove_device, remove_local_device_from_config, remove_local_traces, rename_local_device,
+    setup_cd, shell_rc_file, sync_git, SyncScope, trust_new_signing_key, unique_device_name,
     update_device_ssh_block, usage,
     wipe as wipe_config,
 };
@@ -312,6 +312,11 @@ pub struct InteractiveState {
     /// the ui then asks for the new name. Only reachable in interactive
     /// mode: dry run never adds devices.
     rename_state: Option<(BeaconDevice, String)>,
+    /// The local device waits for the user to type its new name (key 'n' on
+    /// the localhost row), plus the suggested name. Only the local device
+    /// may be renamed — a device only writes inside its own
+    /// `devices/<name>/` directory.
+    local_rename: Option<String>,
     /// Device selected in delete mode (key 'd'), by name. None = not in
     /// delete mode.
     delete_selection: Option<String>,
@@ -370,6 +375,7 @@ impl InteractiveState {
             known_ip: HashMap::new(),
             rejected_keys: HashSet::new(),
             rename_state: None,
+            local_rename: None,
             delete_selection: None,
             wipe_pending: false,
             setup_cd_pending: false,
@@ -471,6 +477,10 @@ impl InteractiveState {
             Question::delete(name.clone())
         } else if let Some((device, suggested)) = &self.rename_state {
             Question::rename(device.name.clone(), suggested.clone())
+        } else if let Some(suggested) = &self.local_rename {
+            // The local device is being renamed (key 'n' on the localhost
+            // row): the question shows the current name and the suggestion.
+            Question::rename(ctx.local_name.to_string(), suggested.clone())
         } else if let Some(device) = self.confirm_add_device() {
             Question::confirm_device_key(
                 device.name.clone(),
@@ -896,10 +906,51 @@ impl InteractiveState {
             }
             Action::TrustKey => self.trust_selected_key(ctx, tui),
             Action::RejectKey => self.reject_selected_key(ctx),
-            Action::Rename(name) => self.rename(ctx, name),
+            Action::Rename(name) => {
+                // The rename question is shared by two flows: a detected
+                // device whose name is taken (rename_state) and the local
+                // device (local_rename, key 'n' on the localhost row).
+                if self.rename_state.is_some() {
+                    self.rename(ctx, name);
+                } else if self.local_rename.is_some() {
+                    return self.rename_local(ctx, name);
+                }
+            }
             Action::SkipRename => {
                 if let Some((device, _)) = self.rename_state.take() {
                     ui::log(&format!("  Skipped {}.", device.name));
+                }
+                if self.local_rename.take().is_some() {
+                    ui::log(&format!("  - Rename of {} cancelled.", ctx.local_name));
+                }
+            }
+            Action::RenameLocal => {
+                if ctx.dry_run {
+                    ui::log("  - (dry run - rename skipped)");
+                } else {
+                    // Only offered on the localhost row, and only when the
+                    // local device is in the shared configuration (there is
+                    // a devices/<name>/ directory to rename); check again here
+                    // so the action can never fire without it.
+                    let root = root_config_dir(ctx.home);
+                    let in_config = crate::config::proxy::in_git(
+                        &root,
+                        &format!(
+                            "{}/{}/{}",
+                            crate::config::DEVICES_DIR,
+                            ctx.local_name,
+                            crate::config::DEVICE_FILE
+                        ),
+                    );
+                    if !in_config {
+                        ui::log(&format!(
+                            "  - {} is not in the shared configuration yet — add it first ('a' on its row)",
+                            ctx.local_name
+                        ));
+                    } else {
+                        self.local_rename =
+                            Some(unique_device_name(ctx.local_name, ctx.home, ctx.ssh_config));
+                    }
                 }
             }
             Action::DeleteMode => {
@@ -1412,6 +1463,63 @@ impl InteractiveState {
             return;
         }
         self.add_device(ctx, device, name);
+    }
+
+    /// The user picked a new name for the local device (key 'n' on the
+    /// localhost row). Only the local device may be renamed — a device only
+    /// writes inside its own `devices/<name>/` directory. A name that is
+    /// invalid or taken as well re-asks with a fresh suggestion. Returns
+    /// true when the session should end: the rename was applied, and the
+    /// next start resolves the device under its new name (by SSH key), so
+    /// the in-session `local_name` is stale from here on.
+    fn rename_local(&mut self, ctx: &Context, name: String) -> bool {
+        let name = name.trim().to_string();
+        if name == ctx.local_name {
+            self.local_rename = None;
+            ui::log("  - Name unchanged — nothing to do");
+            return false;
+        }
+        if ctx.dry_run {
+            self.local_rename = None;
+            ui::log("  - (dry run - rename skipped)");
+            return false;
+        }
+        if !crate::config::valid_device_name(&name) {
+            ui::log(&format!(
+                "  - '{name}' is not a valid device name (no whitespace, '/', '\\', '*', '?', '!' and not '.' or '..') — try again"
+            ));
+            self.local_rename =
+                Some(unique_device_name(ctx.local_name, ctx.home, ctx.ssh_config));
+            return false;
+        }
+        if device_name_taken(&name, ctx.home, ctx.ssh_config) {
+            let conflicts = find_name_conflicts(&name, ctx.home, ctx.ssh_config);
+            ui::log(&format!(
+                "  - Name '{}' cannot be used: {}",
+                name,
+                format_name_conflicts(&conflicts)
+            ));
+            self.local_rename = Some(unique_device_name(&name, ctx.home, ctx.ssh_config));
+            return false;
+        }
+        self.local_rename = None;
+        match rename_local_device(ctx.home, ctx.ssh_config, ctx.local_name, &name) {
+            Ok(()) => {
+                ui::log(&format!(
+                    "  - Renamed {} to {} — devices/{}/ moved and committed in the git layer, ~/.ssh/config Host alias updated — restart regroup to use the new name",
+                    ctx.local_name, name, name
+                ));
+                self.exit_label = "restart";
+                true
+            }
+            Err(e) => {
+                ui::log(&format!(
+                    "  - Could not rename {} to {}: {e}",
+                    ctx.local_name, name
+                ));
+                false
+            }
+        }
     }
 
     /// Add `device` under `name`: write to disk and update the in-memory
@@ -2405,6 +2513,7 @@ mod tests {
             known_ip: HashMap::new(),
             rejected_keys: HashSet::new(),
             rename_state: None,
+            local_rename: None,
             delete_selection: None,
             wipe_pending: false,
             setup_cd_pending: false,
@@ -3229,6 +3338,79 @@ mod tests {
         let loaded =
             crate::config::device::load_device_file(&device_file_path(&git, "testhost")).unwrap();
         assert_eq!(loaded.port, 8022, "invalid input must not rewrite the file");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_local_action_is_refused_when_the_local_device_is_not_shared() {
+        let (dir, home) = test_home("rename-not-shared");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let ssh_config = dir.join("ssh_config");
+        let mut ctx = test_ctx(&home, &key, &ssh_config);
+        ctx.dry_run = false;
+        let mut state = test_state("testhost", "alice");
+        let mut ui = ui::Ui::start(true);
+        // No devices/testhost/device.json in the git layer: the rename key
+        // is not even advertised then, and the handler refuses as well.
+        assert!(!state.handle_action(&ctx, &mut ui, Action::RenameLocal));
+        assert!(state.local_rename.is_none());
+        // Dry run: skipped without touching the configuration.
+        ctx.dry_run = true;
+        assert!(!state.handle_action(&ctx, &mut ui, Action::RenameLocal));
+        assert!(state.local_rename.is_none());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn local_rename_shows_the_rename_question_with_the_suggestion() {
+        let (dir, home) = test_home("rename-question");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let ssh_config = dir.join("ssh_config");
+        let ctx = test_ctx(&home, &key, &ssh_config);
+        let mut state = test_state("testhost", "alice");
+        state.local_rename = Some("testhost-2".to_string());
+        match state.current_question(&ctx, false) {
+            Question::Rename(_, name, suggested) => {
+                assert_eq!(name, "testhost", "the question names the local device");
+                assert_eq!(suggested, "testhost-2");
+            }
+            other => panic!("expected Rename, got '{}'", other.def().title),
+        }
+        assert!(state.current_question(&ctx, false).is_text_input());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_action_routes_to_the_local_rename_and_skip_cancels_it() {
+        let (dir, home) = test_home("rename-route");
+        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let ssh_config = dir.join("ssh_config");
+        let ctx = test_ctx(&home, &key, &ssh_config); // dry_run: true
+        let mut state = test_state("testhost", "alice");
+        let mut ui = ui::Ui::start(true);
+
+        // A submitted name with a pending local rename goes to
+        // rename_local (dry run: skipped, the pending question cleared).
+        state.local_rename = Some("testhost-2".to_string());
+        assert!(!state.handle_action(&ctx, &mut ui, Action::Rename("some-name".to_string())));
+        assert!(state.local_rename.is_none(), "the rename question is consumed");
+
+        // Esc cancels a pending local rename.
+        state.local_rename = Some("testhost-2".to_string());
+        assert!(!state.handle_action(&ctx, &mut ui, Action::SkipRename));
+        assert!(state.local_rename.is_none());
+
+        // The same name is a no-op, without ending the session.
+        state.local_rename = Some("testhost-2".to_string());
+        assert!(!state.rename_local(&ctx, "testhost".to_string()));
+        assert!(state.local_rename.is_none());
+        assert_eq!(state.exit_label, "quit");
+
+        // Dry run never applies a rename.
+        state.local_rename = Some("testhost-2".to_string());
+        assert!(!state.rename_local(&ctx, "brand-new-name".to_string()));
+        assert!(state.local_rename.is_none());
+        assert_eq!(state.exit_label, "quit");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

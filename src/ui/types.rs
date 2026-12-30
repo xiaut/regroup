@@ -486,8 +486,9 @@ static CENTER_KEYS: &[KeyBinding] = &[
 /// shared configuration: it can be added back (key 'a' — plain "add", the
 /// data stays recoverable in git history, unlike a device deletion), and
 /// its own SSH port is editable (key 'p' — the local device's own
-/// device.json). The Users sub-panel (Right/Enter) shows the local
-/// device's own users.
+/// device.json). No rename key here: with no `devices/<name>/` in the git
+/// layer yet, there is nothing to rename. The Users sub-panel
+/// (Right/Enter) shows the local device's own users.
 /// No add-user key here: a temporary user configures an outgoing
 /// connection, and connecting to the current device is nonsense — the
 /// local device's users are the local users (the current one is pinned).
@@ -520,7 +521,9 @@ static DEVICES_LOCAL_NOT_ADDED_NO_USERS_KEYS: &[KeyBinding] = &[
 /// configuration: it can be removed from it (key 'r' — plain "remove",
 /// not 'd' "delete": the local files stay recoverable in git history, and
 /// ~/.ssh/config / known_hosts are untouched — the local device has no
-/// such traces).
+/// such traces), renamed (key 'n' — only the local device may be renamed:
+/// a device only writes inside its own directory), and its own SSH port
+/// is editable (key 'p').
 static DEVICES_LOCAL_ADDED_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Esc, "Esc", "back"),
     KeyBinding::internal(Left, "Left", "back"),
@@ -529,6 +532,7 @@ static DEVICES_LOCAL_ADDED_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Enter, "Enter", "users"),
     KeyBinding::internal(Right, "Right", "users"),
     KeyBinding::new(Char('r'), "r", "remove", Effect::Action(Action::RemoveLocalFromConfig)),
+    KeyBinding::new(Char('n'), "n", "rename", Effect::Action(Action::RenameLocal)),
     KeyBinding::new(Char('p'), "p", "port", Effect::Action(Action::EditLocalPort)),
 ];
 
@@ -541,6 +545,7 @@ static DEVICES_LOCAL_ADDED_NO_USERS_KEYS: &[KeyBinding] = &[
     KeyBinding::internal(Up, "Up", "select"),
     KeyBinding::internal(Down, "Down", "select"),
     KeyBinding::new(Char('r'), "r", "remove", Effect::Action(Action::RemoveLocalFromConfig)),
+    KeyBinding::new(Char('n'), "n", "rename", Effect::Action(Action::RenameLocal)),
     KeyBinding::new(Char('p'), "p", "port", Effect::Action(Action::EditLocalPort)),
 ];
 
@@ -930,6 +935,13 @@ pub enum Action {
     /// in the Devices panel (key 'n' on its row): its beacons stay
     /// ignored and the row shows the rejected sub-state.
     RejectKey,
+    /// Open the rename question for the local device (key 'n' on the
+    /// localhost row, only offered when it is in the shared
+    /// configuration): only the local device may be renamed — a device
+    /// only writes inside its own `devices/<name>/` directory, so
+    /// renaming another device's directory would violate that ownership
+    /// rule. The submitted name arrives as `Action::Rename`.
+    RenameLocal,
     Rename(String),
     SkipRename,
     /// Enter delete mode (device selection in the Devices panel).
@@ -1122,9 +1134,12 @@ pub static INSTALL_KEY_QUESTION: QuestionDef = QuestionDef {
 };
 
 /// While typing a new name, every character key is captured as text;
-/// only Enter and Esc are bound.
+/// only Enter and Esc are bound. Used both when an accepted device's name
+/// is already taken (the conflict is logged, then this question asks for
+/// a new one) and when the local device is renamed from its localhost
+/// row (key 'n').
 pub static RENAME_QUESTION: QuestionDef = QuestionDef {
-    title: "Name already used",
+    title: "Rename device",
     bindings: &[
         KeyBinding::new(KeyCode::Enter, "Enter", "accept", Effect::SubmitInput),
         KeyBinding::new(KeyCode::Esc, "Esc", "skip", Effect::Action(Action::SkipRename)),

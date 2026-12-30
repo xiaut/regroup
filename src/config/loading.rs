@@ -15,7 +15,7 @@ use super::{
     CONFIG_DIR, Conf, DeviceName, DEVICES_DIR, GLOBAL_CONFIG_FILE, GlobalSettings,
     Device, device_dir, device_file_path,
 };
-use crate::discovery::local::{host_name, local_user};
+use crate::discovery::local::{local_user, resolve_local_name};
 use crate::git::{check_repo, git_init};
 use crate::ssh::keys::SigningPublicKeyB64;
 use crate::ssh::public_key::get_ssh_server_public_key;
@@ -44,21 +44,25 @@ fn warn(msg: &str) {
 // Local device file creation (explicit add only)
 // ============================================================
 
-/// Create this device's own device file with self-detected information.
-/// Never called implicitly at load time: the local device joins the
-/// shared configuration only through an explicit add — the TUI localhost
-/// row (key 'a') or the `regroup receive-add-local` remote call, both
-/// going through `cli::add_local_device_to_config`.
-pub fn create_device_config(config_dir: &Path) -> Result<Device, String> {
-    let hostname = host_name();
-
-    // Validate hostname
-    let hostname_lower = hostname.to_lowercase();
-    if hostname_lower == "localhost" || hostname_lower == "127.0.0.1" || hostname_lower == "local" {
+/// Create this device's own device file with self-detected information,
+/// under the directory `devices/<name>/`. Never called implicitly at load
+/// time: the local device joins the shared configuration only through an
+/// explicit add — the TUI localhost row (key 'a') or the `regroup
+/// receive-add-local` remote call, both going through
+/// `cli::add_local_device_to_config`, which resolves `name` by SSH key (the
+/// local device may have renamed itself, key 'n' on the localhost row) and
+/// falls back to the hostname.
+pub fn create_device_config(config_dir: &Path, name: &str) -> Result<Device, String> {
+    // Validate the name
+    let name_lower = name.to_lowercase();
+    if name_lower == "localhost" || name_lower == "127.0.0.1" || name_lower == "local" {
         return Err(format!(
-            "Hostname '{}' is not valid for device discovery. Please ensure the system has a proper hostname.",
-            hostname
+            "Name '{}' is not valid for device discovery. Please ensure the system has a proper hostname.",
+            name
         ));
+    }
+    if !super::valid_device_name(name) {
+        return Err(format!("Name '{name}' is not a valid device name"));
     }
 
     let ssh_public_key = get_ssh_server_public_key().ok_or_else(|| {
@@ -85,8 +89,8 @@ pub fn create_device_config(config_dir: &Path) -> Result<Device, String> {
     let port = crate::ssh::port::detect_local_sshd_port();
 
     let device = Device {
-        name: DeviceName::new(hostname.clone())
-            .ok_or_else(|| format!("hostname '{}' is empty or whitespace", hostname))?,
+        name: DeviceName::new(name.to_string())
+            .ok_or_else(|| format!("name '{}' is empty or whitespace", name))?,
         ssh_public_key,
         signing_public_key,
         port,
@@ -98,12 +102,12 @@ pub fn create_device_config(config_dir: &Path) -> Result<Device, String> {
     super::validation::validate_device(&device)?;
 
     // Save to the device's own directory
-    let dir = device_dir(config_dir, &hostname);
+    let dir = device_dir(config_dir, name);
     if let Err(e) = fs::create_dir_all(&dir) {
         return Err(format!("cannot create device directory: {}", e));
     }
 
-    let device_path = device_file_path(config_dir, &hostname);
+    let device_path = device_file_path(config_dir, name);
     if let Err(e) = save_device_file(&device_path, &device) {
         return Err(format!("cannot save device config: {}", e));
     }
@@ -115,7 +119,7 @@ pub fn create_device_config(config_dir: &Path) -> Result<Device, String> {
     if let Err(e) = crate::git::sync::git_add_and_commit_file(
         config_dir,
         &device_path,
-        &format!("Add device {hostname}"),
+        &format!("Add device {name}"),
     ) {
         warn(&format!("could not commit device config: {}", e));
     }
@@ -239,33 +243,36 @@ pub fn load_config() -> Conf {
     // 'a' on the localhost row in the TUI, or the `regroup receive-add-local`
     // remote call (both go through cli::add_local_device_to_config).
     // A removal of the local device is therefore respected as-is.
-    let local_hostname = host_name();
+    // The local device may have renamed itself (key 'n' on the localhost
+    // row), so its directory is resolved by SSH key, never assumed to be
+    // the hostname.
+    let local_name = resolve_local_name(&devices);
 
     // Record the current user on the local device when it is in the
     // shared configuration: `devices/<self>/users/<user>.json` is written
     // once and committed, so other devices learn who this device's users
     // are through git.
-    if devices.iter().any(|d| d.name.as_str() == local_hostname) {
+    if devices.iter().any(|d| d.name.as_str() == local_name) {
         let current_user = local_user();
         if !current_user.is_empty() && current_user != "unknown" {
-            match ensure_local_user_file(&config_dir, &local_hostname, &current_user) {
+            match ensure_local_user_file(&config_dir, &local_name, &current_user) {
                 Ok(true) => {
                     let user_path = super::users::user_file_path(
                         &config_dir,
-                        &local_hostname,
+                        &local_name,
                         &current_user,
                     );
                     if let Err(e) = crate::git::sync::git_add_and_commit_file(
                         &config_dir,
                         &user_path,
-                        &format!("Add user {current_user} on {local_hostname}"),
+                        &format!("Add user {current_user} on {local_name}"),
                     ) {
                         warn(&format!("could not commit user file: {}", e));
                     }
                 }
                 Ok(false) => {}
                 Err(e) => warn(&format!(
-                    "could not record user {current_user} on {local_hostname}: {}",
+                    "could not record user {current_user} on {local_name}: {}",
                     e
                 )),
             }

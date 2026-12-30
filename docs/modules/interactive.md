@@ -109,6 +109,7 @@ pub struct InteractiveState {
     
     // Rename
     pub rename_state: Option<(BeaconDevice, String)>,
+    pub local_rename: Option<String>,   // pending local rename question + suggestion ('n' on the localhost row)
     
     // Delete
     pub delete_selection: Option<String>,
@@ -207,7 +208,8 @@ Row actions on an added device of the `── new signing key ──` group (key
 
 | Action | Behavior |
 |--------|----------|
-| `Rename(name)` | Rename device to `name` |
+| `RenameLocal` | Open the rename question for the local device ('n' on the localhost row, only when it is in the shared configuration) — only the local device may be renamed |
+| `Rename(name)` | Submit the typed name: renames the pending detected device, or the local device (moves `devices/<name>/` in the git layer, commits, updates the `~/.ssh/config` Host alias; the session ends so the next start uses the new name) |
 | `SkipRename` | Cancel rename prompt |
 
 ### Delete Actions

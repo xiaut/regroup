@@ -108,6 +108,41 @@ pub fn remove_block(path: &Path, name: &str) -> io::Result<bool> {
     Ok(found)
 }
 
+/// Rename the `Host <old>` alias to `Host <new>` in ~/.ssh/config: the
+/// token is replaced inside the pattern list of every `Host` line that
+/// carries it, so the block body (HostName, Port, User, ...) and any other
+/// patterns on the line are preserved. Returns true when a `Host` line
+/// with `old` was found and rewritten.
+///
+/// Used when the local device is renamed: its ~/.ssh/config alias (if the
+/// user keeps one for the device itself) must follow the new name.
+pub fn rename_block(path: &Path, old: &str, new: &str) -> io::Result<bool> {
+    let content = fs::read_to_string(path).unwrap_or_default();
+    let mut out = String::new();
+    let mut found = false;
+    for line in content.lines() {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if !words.is_empty() && words[0] == "Host" && words[1..].contains(&old) {
+            found = true;
+            let indent = &line[..line.len() - line.trim_start().len()];
+            let renamed: Vec<String> = words
+                .iter()
+                .map(|w| if *w == old { new.to_string() } else { w.to_string() })
+                .collect();
+            out.push_str(indent);
+            out.push_str(&renamed.join(" "));
+            out.push('\n');
+        } else {
+            out.push_str(line);
+            out.push('\n');
+        }
+    }
+    if found {
+        fs::write(path, out)?;
+    }
+    Ok(found)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -208,6 +243,41 @@ mod tests {
         // whole block is removed.
         assert!(remove_block(&path, "other").unwrap());
         assert!(!fs::read_to_string(&path).unwrap().contains("3.3.3.3"));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_block_rewrites_only_the_named_pattern() {
+        let (dir, path) = test_config("rename");
+        fs::write(
+            &path,
+            "Host keep\n    HostName 1.1.1.1\n\nHost laptop\n    HostName 2.2.2.2\n    Port 8022\n    User bob\n\nHost multi laptop2 other\n    HostName 3.3.3.3\n",
+        )
+        .unwrap();
+
+        assert!(rename_block(&path, "laptop", "thinkpad").unwrap());
+        let content = fs::read_to_string(&path).unwrap();
+        // The renamed block keeps its body.
+        assert!(content.contains("Host thinkpad\n    HostName 2.2.2.2\n    Port 8022\n    User bob\n"));
+        assert!(!content.contains("Host laptop\n"), "old alias gone");
+        // Unrelated blocks are untouched.
+        assert!(content.contains("Host keep\n    HostName 1.1.1.1\n"));
+        // A multi-pattern line keeps its other patterns.
+        assert!(content.contains("Host multi laptop2 other\n    HostName 3.3.3.3\n"));
+
+        // Renaming a pattern on a multi-pattern line replaces just that token.
+        assert!(rename_block(&path, "laptop2", "x1").unwrap());
+        let content = fs::read_to_string(&path).unwrap();
+        assert!(content.contains("Host multi x1 other\n"));
+
+        // Idempotent: a second call finds nothing.
+        assert!(!rename_block(&path, "laptop", "thinkpad").unwrap());
+
+        // A name that is no Host pattern: nothing found, file unchanged.
+        let before = fs::read_to_string(&path).unwrap();
+        assert!(!rename_block(&path, "ghost", "new").unwrap());
+        assert_eq!(fs::read_to_string(&path).unwrap(), before);
 
         let _ = fs::remove_dir_all(&dir);
     }
