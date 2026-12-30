@@ -2658,7 +2658,7 @@ mod tests {
         let current = crate::discovery::local_user();
         ensure_local_user_file(&root.join(GIT_DIR), "testhost", &current).unwrap();
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config);
         let mut state = test_state("laptop", "alice");
@@ -2702,7 +2702,7 @@ mod tests {
         );
         crate::config::connection::save_connection(&git, "testhost", &other, "alice").unwrap();
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config);
         let mut state = test_state("laptop", "alice");
@@ -2729,7 +2729,7 @@ mod tests {
         let root = root_config_dir(&home);
         ensure_local_user_file(&root.join(GIT_DIR), "testhost", "alice").unwrap();
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config);
         let mut state = test_state("laptop", "alice");
@@ -2751,7 +2751,7 @@ mod tests {
         // tmp/-only (not in the shared configuration): bob.
         proxy::write_tmp_user_file(&root, "testhost", "bob").unwrap();
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config);
         let mut state = test_state("laptop", "alice");
@@ -2781,7 +2781,7 @@ mod tests {
         // No user files at all: the current user is still shown, pinned
         // and not added.
         let current = crate::discovery::local_user();
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config);
         let mut state = test_state("laptop", "alice");
@@ -2800,7 +2800,7 @@ mod tests {
     fn devices_view_marks_local_row_by_shared_config_membership() {
         let (dir, home) = test_home("local-membership");
         let root = root_config_dir(&home);
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config);
         let state = test_state("laptop", "alice");
@@ -2827,8 +2827,8 @@ mod tests {
     #[test]
     fn local_device_is_recognized_by_key_or_name() {
         use crate::config::DeviceName;
-        let local_key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
-        let other_key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeOther");
+        let local_key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
+        let other_key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(4));
         let (dir, home) = test_home("is-local");
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &local_key, &ssh_config);
@@ -2857,7 +2857,7 @@ mod tests {
         // in the tmp/ overlay and the in-memory temp_users map is empty.
         proxy::write_tmp_user_file(&root, "laptop", "alice").unwrap();
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false; // remove_user really deletes
@@ -2883,7 +2883,7 @@ mod tests {
         // ... plus a tmp/-only user.
         proxy::write_tmp_user_file(&root, "laptop", "alice").unwrap();
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false;
@@ -2914,7 +2914,7 @@ mod tests {
         proxy::write_tmp_user_file(&root, "laptop", "alice").unwrap();
         proxy::write_tmp_user_file(&root, "laptop", "bob").unwrap();
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false;
@@ -2951,7 +2951,7 @@ mod tests {
         let (dir, home) = test_home("declared-default");
         let root = root_config_dir(&home);
         let git = root.join(GIT_DIR);
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         ensure_local_user_file(&git, "laptop", "alice").unwrap();
         ensure_local_user_file(&git, "laptop", "bob").unwrap();
         // The device declares bob as its default user in its device.json.
@@ -2975,7 +2975,7 @@ mod tests {
         let (dir, home) = test_home("implicit-default");
         let root = root_config_dir(&home);
         let git = root.join(GIT_DIR);
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         ensure_local_user_file(&git, "laptop", "alice").unwrap();
         // No device.json at all: nothing declared.
         let ssh_config = dir.join("ssh_config");
@@ -2993,7 +2993,7 @@ mod tests {
         let (dir, home) = test_home("stale-default");
         let root = root_config_dir(&home);
         let git = root.join(GIT_DIR);
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         ensure_local_user_file(&git, "laptop", "alice").unwrap();
         ensure_local_user_file(&git, "laptop", "bob").unwrap();
         write_device_json(&git, "laptop", &key, Some("ghost"));
@@ -3012,7 +3012,7 @@ mod tests {
         let (dir, home) = test_home("set-default-local");
         let root = root_config_dir(&home);
         let git = root.join(GIT_DIR);
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         // The local device is in the shared configuration, with two users.
         write_device_json(&git, "testhost", &key, None);
         ensure_local_user_file(&git, "testhost", "alice").unwrap();
@@ -3043,7 +3043,7 @@ mod tests {
         let (dir, home) = test_home("set-default-refused");
         let root = root_config_dir(&home);
         let git = root.join(GIT_DIR);
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         write_device_json(&git, "laptop", &key, None);
         ensure_local_user_file(&git, "laptop", "alice").unwrap();
         ensure_local_user_file(&git, "laptop", "bob").unwrap();
@@ -3065,7 +3065,7 @@ mod tests {
     #[test]
     fn sync_scope_follows_the_pane_and_selection() {
         let (dir, home) = test_home("sync-scope");
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config);
         let mut state = test_state("laptop", "alice");
@@ -3457,12 +3457,12 @@ mod tests {
     #[test]
     fn detected_device_add_arms_a_fingerprint_confirmation() {
         let (dir, home) = test_home("confirm-add");
-        let local_key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let local_key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &local_key, &ssh_config);
         let mut state = test_state("laptop", "alice");
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePeer");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(3));
         queued_peer(&mut state, &key, "SHA256:peerfp");
         state.device_selected = Some(DeviceRow::Detected(key.clone()));
 
@@ -3498,7 +3498,7 @@ mod tests {
         let root = root_config_dir(&home);
         std::fs::create_dir_all(&root).unwrap();
         crate::config::settings::save_default_global_settings(&root).unwrap();
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false;
@@ -3527,7 +3527,7 @@ mod tests {
         let root = root_config_dir(&home);
         std::fs::create_dir_all(&root).unwrap();
         crate::config::settings::save_default_global_settings(&root).unwrap();
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false;
@@ -3560,7 +3560,7 @@ mod tests {
     #[test]
     fn config_editors_are_skipped_in_dry_run() {
         let (dir, home) = test_home("config-dry-run");
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config); // dry_run: true
         let mut state = test_state("laptop", "alice");
@@ -3574,7 +3574,7 @@ mod tests {
     #[test]
     fn local_port_is_refused_when_the_local_device_is_not_shared() {
         let (dir, home) = test_home("port-not-shared");
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false;
@@ -3592,13 +3592,13 @@ mod tests {
     #[test]
     fn plain_mode_add_question_carries_the_fingerprint() {
         let (dir, home) = test_home("plain-add-fp");
-        let local_key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let local_key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &local_key, &ssh_config);
         ctx.dry_run = false; // the plain-mode add question is skipped in dry run
         let mut state = test_state("laptop", "alice");
 
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakePeer");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(3));
         queued_peer(&mut state, &key, "SHA256:peerfp");
 
         match state.current_question(&ctx, true) {
@@ -3616,7 +3616,7 @@ mod tests {
         let (dir, home) = test_home("port-set");
         let root = root_config_dir(&home);
         let git = root.join(GIT_DIR);
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         write_device_json(&git, "testhost", &key, None);
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
@@ -3651,7 +3651,7 @@ mod tests {
     #[test]
     fn rename_local_action_is_refused_when_the_local_device_is_not_shared() {
         let (dir, home) = test_home("rename-not-shared");
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false;
@@ -3671,7 +3671,7 @@ mod tests {
     #[test]
     fn local_rename_shows_the_rename_question_with_the_suggestion() {
         let (dir, home) = test_home("rename-question");
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config);
         let mut state = test_state("testhost", "alice");
@@ -3690,7 +3690,7 @@ mod tests {
     #[test]
     fn rename_action_routes_to_the_local_rename_and_skip_cancels_it() {
         let (dir, home) = test_home("rename-route");
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         let ssh_config = dir.join("ssh_config");
         let ctx = test_ctx(&home, &key, &ssh_config); // dry_run: true
         let mut state = test_state("testhost", "alice");
@@ -3724,7 +3724,7 @@ mod tests {
     #[test]
     fn local_rename_suggests_the_current_name_not_old_dash_2() {
         let (dir, home) = test_home("rename-suggest-current");
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false;
@@ -3767,7 +3767,7 @@ mod tests {
     #[test]
     fn local_rename_reasks_with_the_current_name_after_an_invalid_name() {
         let (dir, home) = test_home("rename-invalid-suggest");
-        let key = SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFakeLocal");
+        let key = SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2));
         let ssh_config = dir.join("ssh_config");
         let mut ctx = test_ctx(&home, &key, &ssh_config);
         ctx.dry_run = false;

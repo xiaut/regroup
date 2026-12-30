@@ -294,7 +294,19 @@ pub fn verify_beacon(
     }
 
     let name = parts[0].to_string();
+    // The beacon name becomes a directory name (devices/<name>/) and an SSH
+    // Host pattern on the receiving side: reject path-hostile and
+    // pattern-breaking names at the ingress, before they are ever used as
+    // a path or written into ~/.ssh/config.
+    if !crate::config::valid_device_name(&name) {
+        return Err(format!("invalid device name in beacon: {name:?}"));
+    }
     let signing_public_key_b64 = parts[1];
+    // The announced host key must be actual OpenSSH wire format
+    // ("key_type base64 [comment]"), not just a non-empty string.
+    if !crate::ssh::public_key::is_valid_public_key(parts[2]) {
+        return Err("invalid SSH public key in beacon (not OpenSSH wire format)".to_string());
+    }
     let ssh_public_key = SshPublicKey::from(parts[2]);
     let ip = parts[3].to_string();
     let port: u16 = parts[4]
@@ -389,7 +401,8 @@ mod tests {
     use super::*;
 
     fn ssh_key() -> SshPublicKey {
-        SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake")
+        // A valid OpenSSH wire-format key, so verify_beacon's format check passes
+        SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(7))
     }
 
     fn signed_beacon() -> (String, SigningKey) {
@@ -449,5 +462,38 @@ mod tests {
             parts[0], parts[1], parts[2], parts[3], parts[5], parts[6]
         );
         assert!(verify_beacon(&bad_port, None).is_err());
+    }
+
+    #[test]
+    fn beacon_with_path_hostile_name_is_rejected() {
+        let (signing_key, _) = generate_keypair().expect("keypair generation");
+        for bad_name in ["../evil", "a/b", "a\\b", "a b", ".", ".."] {
+            let beacon = sign_beacon(bad_name, &ssh_key(), "10.1.2.3", 22, "0", &signing_key)
+                .expect("beacon signing");
+            assert!(
+                verify_beacon(&beacon, None).is_err(),
+                "beacon name {bad_name:?} must be rejected"
+            );
+        }
+    }
+
+    #[test]
+    fn beacon_with_malformed_ssh_key_is_rejected() {
+        let (signing_key, _) = generate_keypair().expect("keypair generation");
+        for bad_key in ["ssh-ed25519 AAAA", "not-a-key", "ssh-ed25519 !!!"] {
+            let beacon = sign_beacon(
+                "selftest",
+                &SshPublicKey::from(bad_key),
+                "10.1.2.3",
+                22,
+                "0",
+                &signing_key,
+            )
+            .expect("beacon signing");
+            assert!(
+                verify_beacon(&beacon, None).is_err(),
+                "beacon key {bad_key:?} must be rejected"
+            );
+        }
     }
 }
