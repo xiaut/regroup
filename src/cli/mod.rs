@@ -1055,6 +1055,31 @@ pub fn remove_local_device_from_config(home: &str) -> bool {
     !crate::config::proxy::in_git(&root, &format!("{rel}/{DEVICE_FILE}"))
 }
 
+/// Name of the staged `device.json` written next to the real one before a
+/// device-directory rename and swapped in after the move (see
+/// `move_dir_and_swap_device_file`).
+const STAGED_DEVICE_FILE: &str = "device.json.new";
+
+/// Move `old_dir` to `new_dir`, then swap the staged `device.json.new` in as
+/// `device.json`. When the swap fails, the directory move is rolled back, so
+/// a moved directory never keeps the old name in its device.json —
+/// `load_device_file` reads the name from the JSON, so the device would
+/// otherwise load under the old name from the new directory.
+fn move_dir_and_swap_device_file(old_dir: &Path, new_dir: &Path) -> Result<(), String> {
+    fs::rename(old_dir, new_dir)
+        .map_err(|e| format!("cannot move {}: {e}", old_dir.display()))?;
+    let staged = new_dir.join(STAGED_DEVICE_FILE);
+    let target = new_dir.join(DEVICE_FILE);
+    if let Err(e) = fs::rename(&staged, &target) {
+        // Roll the move back and drop the staged file, so the device still
+        // loads under the old name from the old directory.
+        let _ = fs::remove_file(&staged);
+        let _ = fs::rename(new_dir, old_dir);
+        return Err(format!("cannot write {}: {e}", target.display()));
+    }
+    Ok(())
+}
+
 /// Rename the local device from `old_name` to `new_name`. Only the local
 /// device may be renamed — a device only writes inside its own
 /// `devices/<name>/` directory, so renaming another device's directory
@@ -1065,7 +1090,10 @@ pub fn remove_local_device_from_config(home: &str) -> bool {
 /// git layer, updates the `name` in the device's own device.json, rewrites
 /// `from_device`/`to_device` in the moved `connections/*.json` files, and
 /// commits the move so it propagates to peers on the next git sync. The
-/// `tmp/` overlay directory is moved along when present, and the
+/// updated device.json is staged next to the old one before the move and
+/// swapped in after it; if the swap fails, the directory move is rolled
+/// back, so a moved directory never keeps the old name in its device.json.
+/// The `tmp/` overlay directory is moved along when present, and the
 /// `Host <old_name>` alias in ~/.ssh/config is renamed to `Host <new_name>`
 /// (the block body is preserved; when no such block exists — the local
 /// device normally has none — nothing is written there).
@@ -1110,13 +1138,20 @@ pub fn rename_local_device(
         .map_err(|e| format!("cannot load {}: {e}", old_device_path.display()))?;
     device.name = crate::config::DeviceName::new(new_name.to_string())
         .ok_or_else(|| format!("'{new_name}' is empty or whitespace"))?;
-    // Move the git-layer directory.
-    fs::rename(&old_dir, &new_dir)
-        .map_err(|e| format!("cannot move {}: {e}", old_dir.display()))?;
-    // Save the device.json under the new directory with the new name.
-    let new_device_path = new_dir.join(DEVICE_FILE);
-    if let Err(e) = crate::config::device::save_device_file(&new_device_path, &device) {
-        return Err(format!("cannot write {}: {e}", new_device_path.display()));
+    // Stage the updated device.json inside the old directory BEFORE the
+    // move (same filesystem, so the swap after the move is a single
+    // rename), then move the git-layer directory and swap the staged file
+    // in as device.json. A staging failure leaves the directory untouched;
+    // a swap failure rolls the move back (see move_dir_and_swap_device_file).
+    let staged_path = old_dir.join(STAGED_DEVICE_FILE);
+    if let Err(e) = crate::config::device::save_device_file(&staged_path, &device) {
+        let _ = fs::remove_file(&staged_path);
+        return Err(format!("cannot write {}: {e}", staged_path.display()));
+    }
+    if let Err(e) = move_dir_and_swap_device_file(&old_dir, &new_dir) {
+        let _ = fs::remove_file(&staged_path);
+        let _ = fs::remove_file(new_dir.join(STAGED_DEVICE_FILE));
+        return Err(e);
     }
     // Rewrite the connection files moved along with the directory: they
     // still carry the old name in from_device/to_device, so
@@ -1600,6 +1635,86 @@ mod tests {
         }
         fs::create_dir_all(git.join(DEVICES_DIR).join("taken")).unwrap();
         assert!(rename_local_device(home.to_str().unwrap(), &ssh_config, "thinkpad", "taken").is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn move_dir_and_swap_device_file_swaps_in_and_rolls_back_on_failure() {
+        let dir = std::env::temp_dir().join(format!("regroup-move-swap-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+
+        // Success: the staged file replaces device.json after the move.
+        let old_dir = dir.join("old-ok");
+        let new_dir = dir.join("new-ok");
+        fs::create_dir_all(&old_dir).unwrap();
+        fs::write(old_dir.join(DEVICE_FILE), r#"{"name":"old"}"#).unwrap();
+        fs::write(old_dir.join(STAGED_DEVICE_FILE), r#"{"name":"new"}"#).unwrap();
+        move_dir_and_swap_device_file(&old_dir, &new_dir).expect("move+swap must succeed");
+        assert!(!old_dir.exists());
+        assert_eq!(
+            fs::read_to_string(new_dir.join(DEVICE_FILE)).unwrap(),
+            r#"{"name":"new"}"#
+        );
+        assert!(!new_dir.join(STAGED_DEVICE_FILE).exists());
+
+        // Failure: device.json is a directory, so renaming the staged file
+        // onto it fails — the directory move must be rolled back.
+        let old_dir = dir.join("old-fail");
+        let new_dir = dir.join("new-fail");
+        fs::create_dir_all(old_dir.join(DEVICE_FILE)).unwrap();
+        fs::write(old_dir.join(STAGED_DEVICE_FILE), r#"{"name":"new"}"#).unwrap();
+        let err = move_dir_and_swap_device_file(&old_dir, &new_dir).unwrap_err();
+        assert!(err.contains("cannot write"), "{err}");
+        assert!(old_dir.join(DEVICE_FILE).is_dir(), "the move must be rolled back");
+        assert!(!new_dir.exists(), "the new directory must not remain");
+        assert!(!old_dir.join(STAGED_DEVICE_FILE).exists(), "staged file dropped");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_local_device_leaves_the_old_directory_untouched_when_staging_fails() {
+        let dir = std::env::temp_dir().join(format!(
+            "regroup-rename-stage-fail-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let home = dir.join("home");
+        let root = home.join(CONFIG_DIR);
+        let git = root.join(GIT_DIR);
+        let dev_dir = git.join(DEVICES_DIR).join("testhost");
+        fs::create_dir_all(&dev_dir).unwrap();
+        let device = Device {
+            name: crate::config::DeviceName::new("testhost".to_string()).unwrap(),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-ed25519 AAAA"),
+            signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
+            port: 22,
+            port_explicit: false,
+            default_user: None,
+        };
+        crate::config::device::save_device_file(&dev_dir.join(DEVICE_FILE), &device).unwrap();
+        // A directory at the staging path makes the staged write fail.
+        fs::create_dir_all(dev_dir.join(STAGED_DEVICE_FILE)).unwrap();
+        let ssh_config = dir.join("ssh_config");
+        fs::write(&ssh_config, "Host testhost\n    HostName 127.0.0.1\n").unwrap();
+
+        let err = rename_local_device(home.to_str().unwrap(), &ssh_config, "testhost", "thinkpad")
+            .unwrap_err();
+        assert!(err.contains("cannot write"), "{err}");
+
+        // Nothing moved: the device still loads under the old name from the
+        // old directory, and neither the new directory nor the ssh alias
+        // was touched.
+        let loaded = crate::config::device::load_device_file(&dev_dir.join(DEVICE_FILE)).unwrap();
+        assert_eq!(loaded.name.as_str(), "testhost");
+        assert!(!git.join(DEVICES_DIR).join("thinkpad").exists());
+        assert_eq!(
+            fs::read_to_string(&ssh_config).unwrap(),
+            "Host testhost\n    HostName 127.0.0.1\n"
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
