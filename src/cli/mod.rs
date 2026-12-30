@@ -1062,7 +1062,8 @@ pub fn remove_local_device_from_config(home: &str) -> bool {
 /// key 'n') guarantees the target is the local device.
 ///
 /// The rename moves `devices/<old_name>/` to `devices/<new_name>/` in the
-/// git layer, updates the `name` in the device's own device.json, and
+/// git layer, updates the `name` in the device's own device.json, rewrites
+/// `from_device`/`to_device` in the moved `connections/*.json` files, and
 /// commits the move so it propagates to peers on the next git sync. The
 /// `tmp/` overlay directory is moved along when present, and the
 /// `Host <old_name>` alias in ~/.ssh/config is renamed to `Host <new_name>`
@@ -1116,6 +1117,25 @@ pub fn rename_local_device(
     let new_device_path = new_dir.join(DEVICE_FILE);
     if let Err(e) = crate::config::device::save_device_file(&new_device_path, &device) {
         return Err(format!("cannot write {}: {e}", new_device_path.display()));
+    }
+    // Rewrite the connection files moved along with the directory: they
+    // still carry the old name in from_device/to_device, so
+    // load_device_connections would reject them under the new name and
+    // ssh_block_credentials would find no credentials for the peers' Host
+    // blocks. Done before the commit so the rename commit includes them.
+    match crate::config::connection::rename_device_in_connections(
+        &new_dir.join(crate::config::connection::CONNECTIONS_DIR),
+        old_name,
+        new_name,
+    ) {
+        Ok(warnings) => {
+            for w in warnings {
+                warn(&format!("could not rewrite connection file {w}"));
+            }
+        }
+        Err(e) => warn(&format!(
+            "could not rewrite the connections of {old_name} to {new_name}: {e}"
+        )),
     }
     // Commit the rename: `git add` on devices/ stages both sides of the
     // move (the deletion of the old directory and the addition of the new
@@ -1452,6 +1472,28 @@ mod tests {
             "{}",
         )
         .unwrap();
+        // Connection files of the local device (outgoing and incoming),
+        // still carrying the old name in from_device/to_device.
+        let out_conn = crate::config::connection::Connection::new(
+            "alice",
+            "testhost",
+            "bob",
+            "laptop",
+            "ssh-ed25519 AAAAout",
+            "/home/alice/.ssh/id_regroup_out",
+            "2026-11-05T10:00:00Z",
+        );
+        crate::config::connection::save_connection(&git, "testhost", &out_conn, "alice").unwrap();
+        let in_conn = crate::config::connection::Connection::new(
+            "bob",
+            "laptop",
+            "alice",
+            "testhost",
+            "ssh-ed25519 AAAAin",
+            "/home/bob/.ssh/id_regroup_in",
+            "2026-11-05T10:00:00Z",
+        );
+        crate::config::connection::save_connection(&git, "testhost", &in_conn, "alice").unwrap();
         let tmp_dir = root.join(TMP_DIR).join(DEVICES_DIR).join("testhost");
         fs::create_dir_all(&tmp_dir).unwrap();
         fs::write(tmp_dir.join("note.txt"), "local-only").unwrap();
@@ -1474,6 +1516,24 @@ mod tests {
         assert!(new_dir.join(crate::config::USERS_DIR).join("alice.json").exists());
         let loaded = crate::config::device::load_device_file(&new_dir.join(DEVICE_FILE)).unwrap();
         assert_eq!(loaded.name.as_str(), "thinkpad");
+        // The connection files moved along and were rewritten to the new
+        // name: they load cleanly under "thinkpad" and still provide the
+        // credentials for the peers' Host blocks.
+        let conn_dir = new_dir.join(crate::config::connection::CONNECTIONS_DIR);
+        assert!(conn_dir.join("alice->bob@laptop.json").exists());
+        assert!(conn_dir.join("bob@laptop->alice.json").exists());
+        let conns =
+            crate::config::connection::load_device_connections(&git, "thinkpad").unwrap();
+        assert!(conns.warnings.is_empty());
+        assert_eq!(conns.outgoing.len(), 1);
+        assert_eq!(conns.outgoing[0].from_device, "thinkpad");
+        assert_eq!(conns.outgoing[0].to_device, "laptop");
+        assert_eq!(conns.incoming.len(), 1);
+        assert_eq!(conns.incoming[0].from_device, "laptop");
+        assert_eq!(conns.incoming[0].to_device, "thinkpad");
+        let (user, keys) = ssh_block_credentials(&git, "thinkpad", "alice", "laptop");
+        assert_eq!(user.as_deref(), Some("bob"));
+        assert_eq!(keys, vec!["/home/alice/.ssh/id_regroup_out".to_string()]);
         // The tmp/ overlay moved along.
         assert!(!tmp_dir.exists());
         assert!(
