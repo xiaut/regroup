@@ -76,9 +76,8 @@ use cli::{
 };
 use config::load_config;
 use discovery::beacon::{BeaconDevice, BeaconIdentity, announce_beacon, listen_beacons_continuous};
-use discovery::{get_local_interfaces, host_name, my_ip};
+use discovery::{get_local_interfaces, local_public_key, my_ip, resolve_local_name};
 use ssh::keys::SshPublicKey;
-use ssh::public_key;
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -212,9 +211,11 @@ fn main() {
         if dry_run {
             println!("Dry run: the local device would be added to the shared configuration.");
         } else if add_local_device_to_config(&home) {
+            // Resolved by SSH key: the local device may have renamed itself.
+            let added_name = resolve_local_name(&load_config().devices);
             println!(
                 "Added {} to the shared configuration (device file and current user committed).",
-                host_name()
+                added_name
             );
         } else {
             eprintln!("ERROR: could not add the local device to the shared configuration — see warnings above");
@@ -268,14 +269,11 @@ fn main() {
     // - SSH public key IS PERSISTENT and uniquely identifies a device
     // Without a valid SSH server public key, the device cannot be uniquely identified
     // and should NOT announce itself (as it cannot accept SSH connections anyway).
-    let local_name = host_name();
-    let local_ip = my_ip();
-
     // Get SSH server PUBLIC KEY (full key, not fingerprint) - this is the UNIQUE identifier for this device
-    // Returns None if no SSH server is installed/configured
+    // Returns None if no SSH server is installed/configured (cached after the first detection)
     // NOTE: We use get_ssh_server_public_key() NOT get_ssh_server_fingerprint()
     // because the beacon format expects the full public key, not the fingerprint.
-    let local_public_key = match public_key::get_ssh_server_public_key() {
+    let local_public_key = match local_public_key() {
         Some(key) => key,
         None => {
             // No SSH server public key found - device cannot accept SSH connections
@@ -292,6 +290,13 @@ fn main() {
             SshPublicKey::from("") // Empty key signals "do not announce"
         }
     };
+
+    let local_ip = my_ip();
+    // The local device may have renamed itself (key 'n' on the localhost
+    // row): its name in the shared configuration is resolved by SSH key,
+    // never assumed to be the hostname. The beacon announces this name, so
+    // the rename is what peers see too.
+    let local_name = resolve_local_name(&conf.devices);
 
     // --- Continuous interactive mode ---
 

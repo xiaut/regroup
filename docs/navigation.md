@@ -179,7 +179,10 @@ the selected context:
   here).
 - A **selected device row** offers only device-specific actions:
   `a`/`r` add/remove on the **localhost** row (plain add/remove — the
-  local data stays recoverable, unlike `d` delete), `d` delete, `s` sync
+  local data stays recoverable, unlike `d` delete), `n` rename on the
+  **localhost** row when it is added (moves `devices/<name>/` in the git
+  layer, commits, renames the `~/.ssh/config` Host alias — only the local
+  device may be renamed), `d` delete, `s` sync
   (scoped to this device: every user of it) plus `a`
   add a user on an **added** row (`a` is free there; adding a user is
   device-specific, no user needs to be selected — the user is temporary

@@ -81,6 +81,20 @@ impl PartialEq<&str> for DeviceName {
     }
 }
 
+/// Whether `name` is usable as a device name: a valid (non-empty,
+/// non-whitespace-only) [`DeviceName`], and free of characters that would
+/// break the `devices/<name>/` directory layout or the `~/.ssh/config`
+/// `Host` patterns (whitespace separates patterns, `*`/`?` are wildcards,
+/// `!` negates; `.` and `..` are not directory names).
+pub fn valid_device_name(name: &str) -> bool {
+    DeviceName::new(name.to_string()).is_some()
+        && name != "."
+        && name != ".."
+        && !name
+            .chars()
+            .any(|c| c.is_whitespace() || c.is_control() || matches!(c, '/' | '\\' | '*' | '?' | '!'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -138,5 +152,21 @@ mod tests {
         let name = DeviceName::new("test".to_string()).unwrap();
         assert_eq!(name, "test");
         assert_ne!(name, "other");
+    }
+
+    #[test]
+    fn valid_device_name_accepts_plain_names() {
+        for name in ["laptop", "my-laptop", "termux-a1b2", "host_1", "192.168.1.5"] {
+            assert!(valid_device_name(name), "{name} must be valid");
+        }
+    }
+
+    #[test]
+    fn valid_device_name_rejects_path_and_pattern_breakers() {
+        for name in [
+            "", "   ", ".", "..", "a/b", "a\\b", "a b", "a*b", "a?b", "!a", "a\tb", "a\nb",
+        ] {
+            assert!(!valid_device_name(name), "{name:?} must be rejected");
+        }
     }
 }

@@ -9,9 +9,9 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use crate::config::{root_config_dir, CONFIG_DIR, GIT_DIR, DEVICES_DIR, DEVICE_FILE, Device, load_config};
+use crate::config::{root_config_dir, CONFIG_DIR, GIT_DIR, DEVICES_DIR, DEVICE_FILE, Device, load_config, TMP_DIR};
 use crate::discovery::beacon::BeaconDevice;
-use crate::discovery::{host_name, local_user};
+use crate::discovery::{host_name, local_user, resolve_local_name};
 use crate::git::{self, sync::git_add_and_commit_file};
 use crate::ssh::config::{remove_block, update_block};
 use crate::ssh::public_key::{self};
@@ -136,7 +136,7 @@ pub fn run_selftest() -> ! {
 /// The full help text, shared by `regroup -h` and the interactive help
 /// panel (key '?' in the full-screen ui, 'h' in plain mode).
 pub fn usage_text() -> &'static str {
-"Up / Right / Down - from the overview, focus a pane: Devices (Up/Right, one list:\n                    localhost, added, detected rows) or Logs (Down)\n  Up/Down         - in the focused Devices/Users pane: select a row\n  Right/Enter     - in the Devices pane with the local or an added device\n                    selected, open its Users panel (device+user actions\n                    need a selected user); not offered when the device\n                    has no users — the Users panel is not reachable then\n  Left / Esc      - back (Users -> Devices -> overview)\n  Down/Enter      - in the focused Logs pane: fullscreen logs (Esc leaves)\n  a / n           - (detected row selected) add / ignore the device\n                    (ignored beacons are skipped for this run). Adding chains:\n                    the add-user prompt opens, then the 'install key?'\n                    question (one SSH call on the device), then a sync\n  a / r           - (localhost row) add / remove the local device to/from\n                    the shared configuration (recoverable, unlike delete)\n  d               - (added row selected) delete the selected device\n  a               - (added row selected) add a user for the device (device-\n                    specific: no user needs to be selected). The user is\n                    temporary (tmp/) until confirmed — by a git sync, or by\n                    a successful key install. After the name is entered,\n                    regroup asks 'install key?': y installs a key on the\n                    device over SSH, n skips the key — either way the\n                    device is then synced\n  d               - (Users) set the selected user as the device's default user\n  i / r           - (Users, added device) install / remove an SSH key to\n                    user@device — works on a temporary user too, and a\n                    successful install confirms it (the outgoing connection\n                    is recorded as a connection file in your connections/)\n  r               - (localhost Users, 'external' row) revoke an incoming key:\n                    remove it from your authorized_keys and delete the\n                    connection file, locally (the '── external ──' group lists\n                    the incoming connections targeting the current user)\n  x               - (Users, added device) remove the selected user (tmp/ entry,\n                    or declared user file — committed so it propagates)\n  s               - sync git (pull then push), scoped where you press it:\n                    main menu: every device, every user; on a selected\n                    device row: every user of that device; on a selected\n                    user of an added device: every device, but that user\n                    on the selected device (a password may be asked for\n                    each user@device) — not offered on the local device\n  w               - (main menu) wipe the whole configuration and quit (y confirms, n cancels)\n  c               - (main menu) install the 'regroup-cd' shell function (y confirms, n cancels)\n  Enter/y         - confirm (delete, wipe, rename); in plain mode, add the device\n                    at the front of the queue\n  n               - cancel a confirmation\n  PgUp/PgDn       - scroll the activity log\n  ?               - show this help panel (Esc closes it)\n  q               - quit (from the main menu)\n\nConfiguration layout (~/.regroup-config/):\n  settings.json                     (local only: udp_port, wait_secs — never synced)\n  git/                              (source of truth, synced with peers)\n    devices/\n      <hostname>/                   (one directory per device)\n        device.json                 (latest known state: name, ssh_public_key, port)\n        users/<user>.json           (known users of the device, written by the device itself)\n        connections/<conn>.json     (connections of the device, owner-scoped)\n  tmp/                              (temporary overlay — never committed or synced)\n\nExit codes:\n  0  normal exit\n  1  selftest failure\n  2  configuration or environment error"}
+"Up / Right / Down - from the overview, focus a pane: Devices (Up/Right, one list:\n                    localhost, added, detected rows) or Logs (Down)\n  Up/Down         - in the focused Devices/Users pane: select a row\n  Right/Enter     - in the Devices pane with the local or an added device\n                    selected, open its Users panel (device+user actions\n                    need a selected user); not offered when the device\n                    has no users — the Users panel is not reachable then\n  Left / Esc      - back (Users -> Devices -> overview)\n  Down/Enter      - in the focused Logs pane: fullscreen logs (Esc leaves)\n  a / n           - (detected row selected) add / ignore the device\n                    (ignored beacons are skipped for this run). Adding chains:\n                    the add-user prompt opens, then the 'install key?'\n                    question (one SSH call on the device), then a sync\n  a / r           - (localhost row) add / remove the local device to/from\n                    the shared configuration (recoverable, unlike delete)\n  n               - (localhost row, when added) rename this device: moves\n                    devices/<name>/ in the git layer (committed, so peers\n                    follow on the next sync) and renames the ~/.ssh/config\n                    Host alias — only the local device may be renamed\n  d               - (added row selected) delete the selected device\n  a               - (added row selected) add a user for the device (device-\n                    specific: no user needs to be selected). The user is\n                    temporary (tmp/) until confirmed — by a git sync, or by\n                    a successful key install. After the name is entered,\n                    regroup asks 'install key?': y installs a key on the\n                    device over SSH, n skips the key — either way the\n                    device is then synced\n  d               - (Users) set the selected user as the device's default user\n  i / r           - (Users, added device) install / remove an SSH key to\n                    user@device — works on a temporary user too, and a\n                    successful install confirms it (the outgoing connection\n                    is recorded as a connection file in your connections/)\n  r               - (localhost Users, 'external' row) revoke an incoming key:\n                    remove it from your authorized_keys and delete the\n                    connection file, locally (the '── external ──' group lists\n                    the incoming connections targeting the current user)\n  x               - (Users, added device) remove the selected user (tmp/ entry,\n                    or declared user file — committed so it propagates)\n  s               - sync git (pull then push), scoped where you press it:\n                    main menu: every device, every user; on a selected\n                    device row: every user of that device; on a selected\n                    user of an added device: every device, but that user\n                    on the selected device (a password may be asked for\n                    each user@device) — not offered on the local device\n  w               - (main menu) wipe the whole configuration and quit (y confirms, n cancels)\n  c               - (main menu) install the 'regroup-cd' shell function (y confirms, n cancels)\n  Enter/y         - confirm (delete, wipe, rename); in plain mode, add the device\n                    at the front of the queue\n  n               - cancel a confirmation\n  PgUp/PgDn       - scroll the activity log\n  ?               - show this help panel (Esc closes it)\n  q               - quit (from the main menu)\n\nConfiguration layout (~/.regroup-config/):\n  settings.json                     (local only: udp_port, wait_secs — never synced)\n  git/                              (source of truth, synced with peers)\n    devices/\n      <hostname>/                   (one directory per device)\n        device.json                 (latest known state: name, ssh_public_key, port)\n        users/<user>.json           (known users of the device, written by the device itself)\n        connections/<conn>.json     (connections of the device, owner-scoped)\n  tmp/                              (temporary overlay — never committed or synced)\n\nExit codes:\n  0  normal exit\n  1  selftest failure\n  2  configuration or environment error"}
 
 /// Print usage information
 pub fn usage() {
@@ -236,6 +236,22 @@ fn ssh_config_has_host(ssh_content: &str, name: &str) -> bool {
 /// `<home>/.regroup-config/git/`.
 fn config_dir_of(home: &str) -> PathBuf {
     root_config_dir(home).join(GIT_DIR)
+}
+
+/// The local device's name in the shared configuration under `home`,
+/// resolved by SSH public key (the unique device identifier) so a local
+/// device that renamed itself (key 'n' on the localhost row) is still
+/// found under its new name; falls back to the hostname when the local
+/// device is not in the configuration. Devices are loaded from `home`
+/// through the proxy, not from the process HOME.
+fn local_name_of(home: &str) -> String {
+    let root = root_config_dir(home);
+    let devices: Vec<Device> = crate::config::proxy::merged_device_names(&root)
+        .iter()
+        .filter_map(|name| crate::config::proxy::device_file(&root, name))
+        .filter_map(|path| crate::config::device::load_device_file(&path).ok())
+        .collect();
+    resolve_local_name(&devices)
 }
 
 /// Check whether a device name is already used by another device.
@@ -532,8 +548,11 @@ pub fn update_device_ssh_block(
     device: &Device,
 ) -> bool {
     let config_dir = config_dir_of(home);
+    // The local device's own connections live in devices/<local name>/ —
+    // resolved by SSH key, since the local device may have renamed itself.
+    let local_name = local_name_of(home);
     let (user, identity_files) =
-        ssh_block_credentials(&config_dir, &host_name(), &local_user(), name);
+        ssh_block_credentials(&config_dir, &local_name, &local_user(), name);
     match update_block(
         ssh_config,
         name,
@@ -971,10 +990,12 @@ pub fn remove_device(
 pub fn add_local_device_to_config(home: &str) -> bool {
     let root = root_config_dir(home);
     let config_dir = config_dir_of(home);
-    let local_name = host_name();
+    // The local device may have renamed itself (key 'n' on the localhost
+    // row): resolve its directory by SSH key, never assume the hostname.
+    let local_name = local_name_of(home);
     // Device file (also the repository's initial commit when the add
     // happens on a fresh, commit-less repository).
-    if let Err(e) = crate::config::loading::create_device_config(&config_dir) {
+    if let Err(e) = crate::config::loading::create_device_config(&config_dir, &local_name) {
         warn(&format!("could not create the local device config: {e}"));
         return false;
     }
@@ -1013,7 +1034,10 @@ pub fn add_local_device_to_config(home: &str) -> bool {
 pub fn remove_local_device_from_config(home: &str) -> bool {
     let root = root_config_dir(home);
     let config_dir = config_dir_of(home);
-    let local_name = host_name();
+    // Resolved by SSH key: the local device may have renamed itself (key
+    // 'n' on the localhost row), so its directory is not necessarily the
+    // hostname.
+    let local_name = local_name_of(home);
     let rel = format!("{DEVICES_DIR}/{local_name}");
     let dir = config_dir.join(&rel);
     if dir.exists() {
@@ -1029,6 +1053,106 @@ pub fn remove_local_device_from_config(home: &str) -> bool {
         }
     }
     !crate::config::proxy::in_git(&root, &format!("{rel}/{DEVICE_FILE}"))
+}
+
+/// Rename the local device from `old_name` to `new_name`. Only the local
+/// device may be renamed — a device only writes inside its own
+/// `devices/<name>/` directory, so renaming another device's directory
+/// would violate that ownership rule; the caller (the TUI localhost row,
+/// key 'n') guarantees the target is the local device.
+///
+/// The rename moves `devices/<old_name>/` to `devices/<new_name>/` in the
+/// git layer, updates the `name` in the device's own device.json, and
+/// commits the move so it propagates to peers on the next git sync. The
+/// `tmp/` overlay directory is moved along when present, and the
+/// `Host <old_name>` alias in ~/.ssh/config is renamed to `Host <new_name>`
+/// (the block body is preserved; when no such block exists — the local
+/// device normally has none — nothing is written there).
+///
+/// Returns Err when the rename cannot be applied (device not in the
+/// shared configuration, invalid target name, target directory already
+/// exists, I/O failure).
+pub fn rename_local_device(
+    home: &str,
+    ssh_config: &Path,
+    old_name: &str,
+    new_name: &str,
+) -> Result<(), String> {
+    if old_name == new_name {
+        return Err(format!("the device is already named {old_name}"));
+    }
+    if !crate::config::valid_device_name(new_name) {
+        return Err(format!(
+            "'{new_name}' is not a valid device name (no whitespace, '/', '\\', '*', '?', '!' and not '.' or '..')"
+        ));
+    }
+    let root = root_config_dir(home);
+    let config_dir = config_dir_of(home);
+    let old_rel = format!("{DEVICES_DIR}/{old_name}");
+    let new_rel = format!("{DEVICES_DIR}/{new_name}");
+    // The device must be in the shared configuration (its directory exists
+    // in the git layer) — otherwise there is nothing to rename.
+    if !crate::config::proxy::in_git(&root, &format!("{old_rel}/{DEVICE_FILE}")) {
+        return Err(format!(
+            "{old_name} is not in the shared configuration — add it first ('a' on the localhost row)"
+        ));
+    }
+    let old_dir = config_dir.join(&old_rel);
+    let new_dir = config_dir.join(&new_rel);
+    if new_dir.exists() || root.join(TMP_DIR).join(&new_rel).exists() {
+        return Err(format!("devices/{new_name}/ already exists"));
+    }
+    // Load the device's own device.json and set the new name before the
+    // move, so a load failure leaves the directory untouched.
+    let old_device_path = old_dir.join(DEVICE_FILE);
+    let mut device = crate::config::device::load_device_file(&old_device_path)
+        .map_err(|e| format!("cannot load {}: {e}", old_device_path.display()))?;
+    device.name = crate::config::DeviceName::new(new_name.to_string())
+        .ok_or_else(|| format!("'{new_name}' is empty or whitespace"))?;
+    // Move the git-layer directory.
+    fs::rename(&old_dir, &new_dir)
+        .map_err(|e| format!("cannot move {}: {e}", old_dir.display()))?;
+    // Save the device.json under the new directory with the new name.
+    let new_device_path = new_dir.join(DEVICE_FILE);
+    if let Err(e) = crate::config::device::save_device_file(&new_device_path, &device) {
+        return Err(format!("cannot write {}: {e}", new_device_path.display()));
+    }
+    // Commit the rename: `git add` on devices/ stages both sides of the
+    // move (the deletion of the old directory and the addition of the new
+    // one), so the rename propagates to peers on the next git sync.
+    if git::is_git_repo(&config_dir)
+        && let Err(e) = git_add_and_commit_file(
+            &config_dir,
+            &config_dir.join(DEVICES_DIR),
+            &format!("Rename device {old_name} to {new_name}"),
+        )
+    {
+        warn(&format!(
+            "could not commit the rename of {old_name} to {new_name}: {e}"
+        ));
+    }
+    // Move the tmp/ overlay directory along when present (local-only data
+    // of the local device).
+    let tmp_old = root.join(TMP_DIR).join(&old_rel);
+    let tmp_new = root.join(TMP_DIR).join(&new_rel);
+    if tmp_old.exists()
+        && let Err(e) = fs::rename(&tmp_old, &tmp_new)
+    {
+        warn(&format!("could not move the tmp/ overlay of {old_name}: {e}"));
+    }
+    // Rename the ~/.ssh/config Host alias, preserving the block body.
+    match crate::ssh::config::rename_block(ssh_config, old_name, new_name) {
+        Ok(true) => {
+            crate::ui::log(&format!(
+                "  - ~/.ssh/config: Host {old_name} renamed to {new_name} (block body preserved)"
+            ));
+        }
+        Ok(false) => {}
+        Err(e) => warn(&format!(
+            "could not rename the Host {old_name} block in ~/.ssh/config: {e}"
+        )),
+    }
+    Ok(())
 }
 
 /// Delete the whole regroup configuration: the ~/.ssh/config blocks of all
@@ -1298,6 +1422,84 @@ mod tests {
         assert!(name_taken("tmp-only", "", &dir, &devices), "placeholder in tmp/ layer");
         assert!(name_taken("in-ssh", ssh, &dir, &devices), "ssh config block");
         assert!(!name_taken("free", ssh, &dir, &devices), "free name");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rename_local_device_moves_the_git_dir_the_tmp_overlay_and_the_ssh_alias() {
+        let dir = std::env::temp_dir().join(format!("regroup-rename-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let home = dir.join("home");
+        let root = home.join(CONFIG_DIR);
+        let git = root.join(GIT_DIR);
+        // The local device in the shared configuration (git layer), with a
+        // user file, plus a tmp/ overlay directory.
+        let dev_dir = git.join(DEVICES_DIR).join("testhost");
+        fs::create_dir_all(dev_dir.join(crate::config::USERS_DIR)).unwrap();
+        let device = Device {
+            name: crate::config::DeviceName::new("testhost".to_string()).unwrap(),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-ed25519 AAAA"),
+            signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
+            port: 22,
+            port_explicit: false,
+            default_user: None,
+        };
+        crate::config::device::save_device_file(&dev_dir.join(DEVICE_FILE), &device).unwrap();
+        fs::write(
+            dev_dir.join(crate::config::USERS_DIR).join("alice.json"),
+            "{}",
+        )
+        .unwrap();
+        let tmp_dir = root.join(TMP_DIR).join(DEVICES_DIR).join("testhost");
+        fs::create_dir_all(&tmp_dir).unwrap();
+        fs::write(tmp_dir.join("note.txt"), "local-only").unwrap();
+        // A user-managed ~/.ssh/config alias for the old name.
+        let ssh_config = dir.join("ssh_config");
+        fs::write(
+            &ssh_config,
+            "Host keep\n    HostName 1.1.1.1\n\nHost testhost\n    HostName 127.0.0.1\n    Port 8022\n",
+        )
+        .unwrap();
+
+        rename_local_device(home.to_str().unwrap(), &ssh_config, "testhost", "thinkpad")
+            .expect("rename must succeed");
+
+        // The git-layer directory moved with its contents, and device.json
+        // carries the new name.
+        assert!(!dev_dir.exists());
+        let new_dir = git.join(DEVICES_DIR).join("thinkpad");
+        assert!(new_dir.join(DEVICE_FILE).exists());
+        assert!(new_dir.join(crate::config::USERS_DIR).join("alice.json").exists());
+        let loaded = crate::config::device::load_device_file(&new_dir.join(DEVICE_FILE)).unwrap();
+        assert_eq!(loaded.name.as_str(), "thinkpad");
+        // The tmp/ overlay moved along.
+        assert!(!tmp_dir.exists());
+        assert!(
+            root.join(TMP_DIR)
+                .join(DEVICES_DIR)
+                .join("thinkpad")
+                .join("note.txt")
+                .exists()
+        );
+        // The ~/.ssh/config alias was renamed, the block body preserved.
+        let content = fs::read_to_string(&ssh_config).unwrap();
+        assert!(content.contains("Host thinkpad\n    HostName 127.0.0.1\n    Port 8022\n"));
+        assert!(!content.contains("Host testhost"));
+        assert!(content.contains("Host keep\n    HostName 1.1.1.1\n"));
+
+        // Refusals: not in the shared configuration, invalid names, an
+        // existing target directory, and a no-op rename.
+        assert!(rename_local_device(home.to_str().unwrap(), &ssh_config, "ghost", "x").is_err());
+        for bad in ["", "a/b", "a b", ".", "..", "a*b", "thinkpad"] {
+            assert!(
+                rename_local_device(home.to_str().unwrap(), &ssh_config, "thinkpad", bad).is_err(),
+                "{bad:?} must be refused"
+            );
+        }
+        fs::create_dir_all(git.join(DEVICES_DIR).join("taken")).unwrap();
+        assert!(rename_local_device(home.to_str().unwrap(), &ssh_config, "thinkpad", "taken").is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

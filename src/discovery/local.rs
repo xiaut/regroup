@@ -5,8 +5,12 @@
 use std::env;
 use std::net::Ipv4Addr;
 use std::process::Command;
+use std::sync::OnceLock;
 
+use crate::config::Device;
 use crate::discovery::net::NetworkInterface;
+use crate::ssh::keys::SshPublicKey;
+use crate::ssh::public_key;
 
 /// Get a persistent identifier for Termux
 /// This ensures the same identifier is used across restarts
@@ -159,6 +163,33 @@ pub fn local_user() -> String {
         }
     }
     "unknown".to_string()
+}
+
+static LOCAL_PUBLIC_KEY: OnceLock<Option<SshPublicKey>> = OnceLock::new();
+
+/// This device's SSH *server* public key — the unique device identifier —
+/// detected once per process and cached (detection falls back to
+/// `ssh-keyscan` on localhost, which is expensive and must not run on
+/// every config load).
+pub fn local_public_key() -> Option<SshPublicKey> {
+    LOCAL_PUBLIC_KEY
+        .get_or_init(public_key::get_ssh_server_public_key)
+        .clone()
+}
+
+/// The local device's name in the shared configuration, resolved by SSH
+/// public key — the unique device identifier — so a local device that
+/// renamed itself (key 'n' on the localhost row) is still found under its
+/// new name instead of being re-created under the hostname. Falls back to
+/// the hostname when the local device is not (yet) in the configuration.
+pub fn resolve_local_name(devices: &[Device]) -> String {
+    if let Some(key) = local_public_key()
+        && !key.is_empty()
+        && let Some(d) = devices.iter().find(|d| d.ssh_public_key == key)
+    {
+        return d.name.as_str().to_string();
+    }
+    host_name()
 }
 
 /// Get the local IP address
