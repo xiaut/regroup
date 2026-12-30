@@ -1455,9 +1455,8 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn user_in_git_detects_git_layer_vs_tmp_only() {
-        let dir = std::env::temp_dir().join(format!("regroup-user-in-git-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("regroup-user-in-git-test-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let root = dir.join("root");
         let git_users = root.join(GIT_DIR).join(DEVICES_DIR).join("laptop").join(crate::config::USERS_DIR);
