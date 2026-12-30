@@ -30,6 +30,10 @@
 //! The overlay is mandatory: tmp writes re-create `tmp/` when it vanished
 //! mid-run (and restore mode 0700) and otherwise fail loudly — the caller
 //! crashes with the reason.
+//!
+//! Every mutation of the overlay (writes, purges, deletes) is logged into the
+//! single log stream as a `  - tmp/ overlay: ...` line, so phantom entries
+//! (e.g. an interrupted add-user flow) are explainable from the Logs pane.
 
 use std::collections::HashSet;
 use std::fs;
@@ -219,6 +223,9 @@ pub fn purge_tmp_overlaps(root: &Path) -> usize {
             && fs::remove_file(tmp_root_for_closure.join(rel_str)).is_ok()
         {
             purged += 1;
+            crate::ui::log(&format!(
+                "  - tmp/ overlay: purged {rel_str} (authoritative copy now in git/)"
+            ));
         }
     });
     purged
@@ -231,15 +238,21 @@ pub fn purge_tmp_overlaps(root: &Path) -> usize {
 /// Delete `rel` from both layers. Returns whether anything was removed.
 pub fn delete_rel(root: &Path, rel: &str) -> io::Result<bool> {
     let _guard = lock();
-    let mut removed = false;
-    for path in [git_path(root, rel), tmp_path(root, rel)] {
+    let mut removed_from: Vec<&str> = Vec::new();
+    for (layer, path) in [("git/", git_path(root, rel)), ("tmp/", tmp_path(root, rel))] {
         match fs::remove_file(&path) {
-            Ok(()) => removed = true,
+            Ok(()) => removed_from.push(layer),
             Err(e) if e.kind() == io::ErrorKind::NotFound => {}
             Err(e) => return Err(e),
         }
     }
-    Ok(removed)
+    if !removed_from.is_empty() {
+        crate::ui::log(&format!(
+            "  - tmp/ overlay: deleted {rel} ({})",
+            removed_from.join(" and ")
+        ));
+    }
+    Ok(!removed_from.is_empty())
 }
 
 /// Delete a device's whole directory from both layers. Returns whether the
@@ -304,8 +317,12 @@ pub fn tmp_device_file(root: &Path, name: &str) -> PathBuf {
 /// authoritative `device.json` arrives in `git/` through a sync. Returns
 /// the path written.
 pub fn write_tmp_device_file(root: &Path, name: &str, device: &Device) -> io::Result<PathBuf> {
+    let rel = format!("{DEVICES_DIR}/{name}/{DEVICE_FILE}");
     let path = tmp_device_file(root, name);
     write_tmp_file(root, &path, |p| save_device_file(p, device))?;
+    crate::ui::log(&format!(
+        "  - tmp/ overlay: wrote {rel} (device placeholder — never committed or synced)"
+    ));
     Ok(path)
 }
 
@@ -338,6 +355,7 @@ pub fn tmp_user_file(root: &Path, device: &str, user: &str) -> PathBuf {
 /// Persist a temporary user in the tmp/ overlay. Purged automatically once
 /// the device declares the same user in `git/`. Returns the path written.
 pub fn write_tmp_user_file(root: &Path, device: &str, user: &str) -> io::Result<PathBuf> {
+    let rel = user_rel(device, user);
     let path = tmp_user_file(root, device, user);
     let entry = DeviceUser::new(user, &chrono::Utc::now().to_rfc3339());
     let value = serde_json::json!({
@@ -346,6 +364,9 @@ pub fn write_tmp_user_file(root: &Path, device: &str, user: &str) -> io::Result<
     });
     let text = serde_json::to_string_pretty(&value)?;
     write_tmp_file(root, &path, |p| fs::write(p, &text))?;
+    crate::ui::log(&format!(
+        "  - tmp/ overlay: wrote {rel} (temporary user — never committed or synced)"
+    ));
     Ok(path)
 }
 

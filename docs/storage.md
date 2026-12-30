@@ -128,6 +128,13 @@ exists. Same for temporary users: `tmp/devices/X/users/alice.json` is dropped on
 Removing a device (or any file) deletes the path in **both** layers — otherwise a
 stale `tmp/` placeholder would resurrect a removed device on the next read.
 
+### Logging
+
+Every mutation of the overlay — a write (placeholder device, temporary user), a
+purge of a stale copy, a delete — is logged into the single log stream as a
+`  - tmp/ overlay: ...` line, so phantom entries are explainable from the Logs
+pane (see [Logging Policy](../logging.md)).
+
 ### Concurrency
 
 regroup is multi-threaded (UI + beacon listener). A proxy read snapshots both
