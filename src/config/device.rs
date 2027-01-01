@@ -266,9 +266,10 @@ mod tests {
     fn load_device_file_falls_back_to_filename_for_name() {
         let dir = TempDir::new("filename");
         let path = dir.path("from-filename.json");
+        let key = crate::ssh::keys::test_keys::ed25519(1);
         fs::write(
             &path,
-            r#"{"ssh_public_key": "ssh-rsa AAAA", "signing_public_key": "MCowBQYDK2VwAyEA=="}"#,
+            format!(r#"{{"ssh_public_key": "{key}", "signing_public_key": "MCowBQYDK2VwAyEA=="}}"#),
         )
         .unwrap();
 
@@ -304,7 +305,7 @@ mod tests {
         let path = dir.path("roundtrip.json");
         let device = Device {
             name: DeviceName::new("roundtrip".to_string()).unwrap(),
-            ssh_public_key: SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake"),
+            ssh_public_key: SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1)),
             signing_public_key: SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
             port: 2222,
             port_explicit: true,

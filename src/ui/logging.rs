@@ -174,7 +174,7 @@ mod tests {
             // it still lands in the activity pane when the TUI resumes.
             log("to-cli");
             log_device(
-                &SshPublicKey::from("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIFake"),
+                &SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1)),
                 "dev",
                 Level::Info,
                 "msg",

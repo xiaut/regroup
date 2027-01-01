@@ -392,6 +392,17 @@ pub fn add_device_to_config(
 ) -> Option<Device> {
     let root = root_config_dir(home);
 
+    // Defense in depth: `name` becomes devices/<name>/ on disk and a Host
+    // pattern in ~/.ssh/config below. Beacon names are already checked in
+    // verify_beacon; re-check here so no caller can use a path-hostile name
+    // as a directory or file name.
+    if !crate::config::valid_device_name(name) {
+        warn(&format!(
+            "refusing to add a device under the invalid name '{name}'"
+        ));
+        return None;
+    }
+
     // The beacon carries no user (users are configuration, not discovery):
     // nothing is known about the users of this device yet. The git remote
     // and the first pull therefore happen later, once a user is known —
@@ -1419,7 +1430,7 @@ mod tests {
 
         let device = Device {
             name: crate::config::DeviceName::new("laptop".to_string()).unwrap(),
-            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-rsa AAAA"),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1)),
             signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
             port: 22,
             port_explicit: false,
@@ -1496,7 +1507,7 @@ mod tests {
 
         let device = Device {
             name: crate::config::DeviceName::new("known".to_string()).unwrap(),
-            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-rsa AAAA"),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1)),
             signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
             port: 22,
             port_explicit: false,
@@ -1536,7 +1547,7 @@ mod tests {
         fs::create_dir_all(dev_dir.join(crate::config::USERS_DIR)).unwrap();
         let device = Device {
             name: crate::config::DeviceName::new("testhost".to_string()).unwrap(),
-            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-ed25519 AAAA"),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2)),
             signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
             port: 22,
             port_explicit: false,
@@ -1690,7 +1701,7 @@ mod tests {
         fs::create_dir_all(&dev_dir).unwrap();
         let device = Device {
             name: crate::config::DeviceName::new("testhost".to_string()).unwrap(),
-            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-ed25519 AAAA"),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(2)),
             signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
             port: 22,
             port_explicit: false,
@@ -1790,7 +1801,7 @@ mod tests {
 
         let mk = |name: &str| Device {
             name: crate::config::DeviceName::new(name.to_string()).unwrap(),
-            ssh_public_key: crate::ssh::keys::SshPublicKey::from("ssh-rsa AAAA"),
+            ssh_public_key: crate::ssh::keys::SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1)),
             signing_public_key: crate::ssh::keys::SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
             port: 22,
             port_explicit: false,
