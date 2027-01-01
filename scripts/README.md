@@ -8,13 +8,13 @@ Run the script instead of re-deriving the commands:
 
 | Script | Covers | Usage |
 |---|---|---|
-| `scripts/bootstrap.sh` | §1 + §2 | `scripts/bootstrap.sh` (anywhere in the repo) |
-| `scripts/new-work.sh` | §4 worktree + branch + push | `scripts/new-work.sh <worktree-name> <branch> [base-ref=main]` |
-| `scripts/first-commit.sh` | §4 commit + push + draft PR | `scripts/first-commit.sh "<commit message>"` (inside the worktree) |
-| `scripts/finish-pr.sh` | §4 ready-for-review + test reminders (only if accurate) | `scripts/finish-pr.sh` (inside `.worktrees/<name>`) |
-| `scripts/merged-cleanup.sh` | §6 post-merge cleanup | `scripts/merged-cleanup.sh <worktree-name> <branch>` (anywhere in the repo) |
+| `scripts/bootstrap.sh` | §1 + §2 | `scripts/bootstrap.sh <remote>` (anywhere in the repo) |
+| `scripts/new-work.sh` | §4 worktree + branch + push | `scripts/new-work.sh <remote> <worktree-name> <branch> [base-ref=main]` |
+| `scripts/first-commit.sh` | §4 commit + push + draft PR | `scripts/first-commit.sh <remote> "<commit message>"` (inside the worktree) |
+| `scripts/finish-pr.sh` | §4 ready-for-review + test reminders (only if accurate) | `scripts/finish-pr.sh <remote>` (inside `.worktrees/<name>`) |
+| `scripts/merged-cleanup.sh` | §6 post-merge cleanup | `scripts/merged-cleanup.sh <remote> <worktree-name> <branch>` (anywhere in the repo) |
 
-The PR scripts (`new-work.sh`, `first-commit.sh`, `finish-pr.sh`) automate the PR steps with `gh` (`gh pr create --draft`, `gh pr ready`, `gh pr view`); `gh` must be authenticated on the machine running them. `merged-cleanup.sh` deletes the branch — local (`git branch -D`) and remote — only when `git diff origin/main <branch>` is empty.
+The remote name is required and must be the first argument. Fetching is limited to that remote, and remote-tracking refs and pushes use it. The PR scripts (`new-work.sh`, `first-commit.sh`, `finish-pr.sh`) automate the PR steps with `gh` (`gh pr create --draft`, `gh pr ready`, `gh pr view`); `gh` must be authenticated on the machine running them. The `remote` argument configures Git operations only; `gh` resolves the repository itself. `merged-cleanup.sh` deletes the branch — local (`git branch -D`) and remote — only when `git diff <remote>/main <branch>` is empty.
 
 PR naming rule: the draft PR opened by `first-commit.sh` is named after the commit — the first line of the commit message becomes the PR title, the remaining lines the PR body. So write the commit message as a one-line subject followed by the description.
 
