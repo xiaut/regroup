@@ -55,29 +55,22 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::process::Command;
 
-mod cli;
-mod config;
-mod discovery;
-mod git;
-mod interactive;
-mod signing;
-mod ssh;
-mod tui;
-mod ui;
-
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread;
 use std::time::Duration;
 
-use cli::{
+use regroup::cli::{
     add_local_device_to_config, confirm, die, remove_device, run_selftest, setup_cd, usage,
     wipe as wipe_config,
 };
-use config::load_config;
-use discovery::beacon::{BeaconDevice, BeaconIdentity, announce_beacon, listen_beacons_continuous};
-use discovery::{get_local_interfaces, local_public_key, my_ip, resolve_local_name};
-use ssh::keys::SshPublicKey;
+use regroup::config::load_config;
+use regroup::discovery::beacon::{
+    BeaconDevice, BeaconIdentity, announce_beacon, listen_beacons_continuous,
+};
+use regroup::discovery::{get_local_interfaces, local_public_key, my_ip, resolve_local_name};
+use regroup::ssh::keys::SshPublicKey;
+use regroup::{cli, interactive, signing, ssh};
 
 fn main() {
     let args: Vec<String> = env::args().skip(1).collect();
@@ -315,7 +308,7 @@ fn main() {
     let local_device = conf.devices.iter().find(|m| m.name.as_str() == local_name);
     let local_ssh_port = match local_device {
         Some(m) if m.port_explicit => m.port,
-        _ => crate::ssh::port::detect_local_sshd_port(),
+        _ => ssh::port::detect_local_sshd_port(),
     };
 
     // Start beacon listener in background (always listen for other devices)
@@ -332,7 +325,7 @@ fn main() {
     // Without a server key, announcing is pointless as we cannot be contacted via SSH
     let announce_thread = if !local_public_key.is_empty() {
         // Load or generate signing key
-        match crate::signing::initialize_signing_keys() {
+        match signing::initialize_signing_keys() {
             Ok((signing_key, _)) => {
                 let ip_for_announcer = local_ip.clone().unwrap_or_else(|| "0.0.0.0".to_string());
                 let identity = BeaconIdentity {

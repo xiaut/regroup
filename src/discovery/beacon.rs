@@ -152,8 +152,6 @@ pub fn listen_beacons_continuous(
     local_ssh_public_key: SshPublicKey,
     running: Arc<AtomicBool>,
 ) {
-    use crate::signing;
-
     let sock = match std::net::UdpSocket::bind(("0.0.0.0", port)) {
         Ok(s) => s,
         Err(e) => {
@@ -164,6 +162,20 @@ pub fn listen_beacons_continuous(
             return;
         }
     };
+    listen_beacons_on_socket(sock, sender, local_ssh_public_key, running);
+}
+
+/// Listen on an already-bound socket. This is the socket-taking counterpart
+/// of [`listen_beacons_continuous`], useful when the caller must know the
+/// ephemeral port before starting the listener (for example, in tests).
+pub fn listen_beacons_on_socket(
+    sock: std::net::UdpSocket,
+    sender: std::sync::mpsc::Sender<BeaconDevice>,
+    local_ssh_public_key: SshPublicKey,
+    running: Arc<AtomicBool>,
+) {
+    use crate::signing;
+
     let _ = sock.set_read_timeout(Some(Duration::from_millis(200)));
     let mut buf = [0u8; 4096];
 

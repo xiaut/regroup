@@ -8,14 +8,14 @@
 //! Instead of passing raw strings for keys, use these wrapper types:
 //!
 //! ```rust
-//! use crate::ssh::keys::{SshPublicKey, SigningPublicKeyB64};
+//! use regroup::ssh::keys::{SshPublicKey, SigningPublicKeyB64};
 //!
-//! // Create a new SSH public key
-//! let ssh_key = SshPublicKey::new("ssh-rsa AAAAB3NzaC1yc2E...".to_string());
+//! let ssh_key = SshPublicKey::from("ssh-rsa AAAAB3NzaC1yc2E...");
+//! let signing_key = SigningPublicKeyB64::from("c2lnbmluZy1rZXk=");
 //!
-//! // Pass it to functions - type system ensures you can't accidentally
-//! // pass a fingerprint where a public key is expected
-//! some_function(&ssh_key);
+//! // The wrappers keep different key formats distinct at call sites.
+//! assert_eq!(ssh_key.as_str(), "ssh-rsa AAAAB3NzaC1yc2E...");
+//! assert_eq!(signing_key.as_str(), "c2lnbmluZy1rZXk=");
 //! ```
 //!
 //! This prevents bugs like the one where `get_ssh_server_fingerprint()` was used
