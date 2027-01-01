@@ -1,3 +1,14 @@
+## Status — paused (2027-01-01)
+
+**Do not start the rename yet.** The developer has not chosen a replacement name and explicitly paused this subject. A future session must choose the name with the developer and obtain explicit approval of the full specification (AGENTS.md §3) before implementation.
+
+Preferences recorded during that discussion, **not an approved implementation specification**:
+
+- Config migration: **clean cutover** — rename `~/.regroup-config` to the chosen new root without a legacy symlink or fallback; all peers must be upgraded and reconfigured together.
+- GitHub: once the name and specification are approved, the developer authorized renaming `xiaut/regroup` and updating the local repository remotes after the code PR is ready.
+
+## Task
+
 The project is currently named "regroup" — Cargo.toml package name and binary, GitHub repo `xiaut/regroup`, and the config root `~/.regroup-config/` (`CONFIG_DIR` in src/config/mod.rs:65). Find a better name and apply the rename everywhere:
 
 - Choose the name with the developer first — the name itself is a specification decision (AGENTS.md §3), not an implementation detail.
