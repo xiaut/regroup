@@ -34,16 +34,16 @@ This refresh synchronizes the original 13 findings with the reviewed baseline. I
 ### 2. Security Mechanisms
 
 - Ed25519 beacon signing and verification, including age and clock-skew checks.
-- SSH host-key and fingerprint verification before devices are trusted.
+- SSH host-key/fingerprint checks run before device addition; mismatches block addition, while unreachable-host and `known_hosts` write-failure paths currently warn and continue (`src/cli/mod.rs`).
 - Signing-key pinning and signing-key storage outside the Git repository.
 - Device-name and SSH-key validation at the reviewed ingress points.
-- Configuration files and directories have explicit owner-only permission handling.
+- Reviewed JSON configuration files and directories have explicit owner-only permission handling on Unix.
 
 ### 3. Code Quality and Maintenance
 
 - 161 unit tests and 3 integration scenarios pass locally, plus 1 doctest.
 - Integration scenarios cover the signed-beacon → add → Git round-trip, name conflicts, and permissions.
-- Error propagation improved at the originally reported critical locations.
+- Error handling changed at the originally reported critical locations; SSH-config read errors are now propagated except for `NotFound`.
 - Linux build/test/Clippy, `cargo-audit`, and Termux AArch64 build jobs are configured in CI.
 - The local release build and Clippy with `-D warnings` pass.
 
@@ -61,21 +61,21 @@ This refresh synchronizes the original 13 findings with the reviewed baseline. I
 
 #### 1. Security — File Permissions
 
-**Status: Resolved for configuration storage.**
+**Status: Resolved for the reviewed JSON configuration files and directories on Unix.**
 
 **Current state**:
 
-- `save_device_file` now writes through the private-file helper, which applies `0600` on creation and rewrite (`src/config/device.rs`, `src/config/mod.rs`).
-- Configuration directories, including the Git directory, use explicit `0700` handling, including when an existing directory is reused (`src/config/loading.rs`, `src/config/mod.rs`).
-- Create-and-rewrite permission behavior is covered by `tests/permissions.rs`.
+- `save_device_file` now writes through the private-file helper, which applies `0600` on Unix on creation and rewrite (`src/config/device.rs`, `src/config/mod.rs`).
+- Reviewed JSON configuration directories, including the Git directory, use explicit `0700` handling on Unix, including when an existing directory is reused (`src/config/loading.rs`, `src/config/mod.rs`).
+- Create-and-rewrite permission behavior is covered by the Unix-only `tests/permissions.rs`.
 
 **Remaining recommendation**:
 
-- Keep the permission regression tests. Do not generalize this status to every sensitive file without a separate review of those paths.
+- Keep the Unix permission regression tests. The helpers do not enforce these modes off Unix, and other sensitive paths were not covered by this review.
 
 #### 2. Security — Input Validation
 
-**Status: Resolved for device names and SSH keys.**
+**Status: Resolved for device-name and SSH-key format validation.**
 
 **Current state**:
 
@@ -227,7 +227,7 @@ This refresh synchronizes the original 13 findings with the reviewed baseline. I
 **Current state**:
 
 - Logging now has structured categories including `Info`, `Success`, `Warning`, and `Security`, with a detailed policy in `docs/logging.md`.
-- Logs remain a capped UI channel/stdout stream. No persistent `--log-file` option or `tracing`/`log` dependency is present.
+- Logs use an in-memory UI channel and stdout; the TUI retains at most 1,000 display lines. No persistent `--log-file` option or `tracing`/`log` dependency is present.
 
 **Remaining recommendation**:
 
@@ -247,6 +247,15 @@ This refresh synchronizes the original 13 findings with the reviewed baseline. I
 
 - Keep the explicit checks and documentation. Either document these tools as hard requirements or design a specific alternative if a fallback is required.
 
+### Review Caveat — SSH Verification Fail-Open Paths
+
+This observation came from checking the audit's existing SSH claims; it is not a new numbered finding from a broader audit.
+
+- Invalid keys and fingerprint mismatches block device addition.
+- `HostUnreachable` and `WriteError` log warnings but return `true`, so they do not block addition (`src/cli/mod.rs:420-426`).
+
+**Recommendation**: Confirm whether warn-and-continue is intentional. If host verification is meant to be a mandatory trust gate, make these paths fail closed and add regression tests.
+
 ---
 
 ## Security Checklist
@@ -255,13 +264,13 @@ Ratings such as “Good” or “Medium” from the original report are replaced
 
 | Category | Current status | Evidence and limits |
 |----------|----------------|---------------------|
-| **Authentication** | Mechanisms present | Ed25519 beacon verification and SSH host-key/fingerprint verification are implemented. This is not an overall security grade. |
-| **Confidentiality** | Partial | Configuration permissions improved; signing-key zeroization is improved but not systematic across temporary buffers. |
+| **Authentication** | Partial | Ed25519 beacon verification is implemented. SSH fingerprint mismatches block addition, but unreachable-host and `known_hosts` write-failure paths warn and continue. |
+| **Confidentiality** | Partial | Reviewed Unix JSON configuration permissions improved; signing-key zeroization is improved but not systematic across temporary buffers. |
 | **Integrity** | Mechanisms present; scope limited | Beacon signatures are verified. Automatic Git commits are explicitly unsigned (`commit.gpgsign=false`), so the old “optional signed git commits” statement was removed. |
 | **Availability** | Hardening open | Decentralized sync and per-target outcomes exist; beacon rate/size controls remain absent. No fault-tolerance rating is implied. |
 | **Input Validation** | Partial | Names and SSH keys are validated; settings fallback behavior and beacon rate/size handling remain open. |
-| **Error Handling** | Partial | Original critical locations improved; direct production panics and silent fallback paths remain. |
-| **Permissions** | Resolved for configuration scope | `0600` files and `0700` directories are covered on creation and rewrite; universal sensitive-file coverage was not established. |
+| **Error Handling** | Partial | Original critical locations changed; direct production `.unwrap()`/`.expect()` call sites and silent fallback paths remain. |
+| **Permissions** | Resolved for reviewed Unix JSON scope | `0600` files and `0700` directories are covered on Unix creation and rewrite; off-Unix behavior and other sensitive paths were not established. |
 | **Updates / Dependencies** | Partial | No automatic updater was found. `cargo-audit` is configured, but its hosted result was not assessed. |
 
 ---
@@ -270,21 +279,22 @@ Ratings such as “Good” or “Medium” from the original report are replaced
 
 ### Highest-Value Next Work
 
-1. Complete zeroization of temporary signing-key material and review all secret-buffer paths (finding 3).
-2. Triage remaining production `.unwrap()`/`.expect()` and silent fallback sites by impact (finding 4).
-3. Define strict settings validation and malformed-file behavior (finding 7).
-4. Specify and implement beacon datagram-size and source-rate controls (finding 11).
+1. Confirm the intended SSH host-verification policy and make warn-and-continue paths fail closed if verification is a mandatory trust gate (review caveat).
+2. Complete zeroization of temporary signing-key material and review all secret-buffer paths (finding 3).
+3. Triage remaining production `.unwrap()`/`.expect()` and silent fallback sites by impact (finding 4).
+4. Define strict settings validation and malformed-file behavior (finding 7).
+5. Specify and implement beacon datagram-size and source-rate controls (finding 11).
 
 ### Short Term
 
-5. Review hosted `cargo-audit` results and document the actual Rust MSRV (findings 5–6).
-6. Synchronize target/current documentation and add a `cargo doc` check (finding 9).
-7. Decide whether persistent logging and alternatives to the external SSH tools are requirements or explicit non-goals (findings 12–13).
+6. Review hosted `cargo-audit` results and document the actual Rust MSRV (findings 5–6).
+7. Synchronize target/current documentation and add a `cargo doc` check (finding 9).
+8. Decide whether persistent logging and alternatives to the external SSH tools are requirements or explicit non-goals (findings 12–13).
 
 ### Addressed in the Reviewed Scope
 
-- Configuration-file and directory permissions (finding 1).
-- Device-name and SSH-key validation (finding 2).
+- Reviewed Unix JSON configuration-file and directory permissions (finding 1).
+- Device-name and SSH-key format validation (finding 2).
 - Requested integration-test scenarios (finding 8).
 - CI workflow configuration (finding 10).
 
@@ -308,8 +318,8 @@ All values below refer to `d409a1b` and the local environment described above.
 
 ## Conclusion
 
-The reviewed baseline is substantially stronger than the one described by the original audit: configuration permissions, device-name and SSH-key validation, integration tests, and CI configuration are now in place, and the local build/test/Clippy checks pass.
+The reviewed baseline is substantially stronger than the one described by the original audit: reviewed Unix JSON configuration permissions, device-name and SSH-key format validation, integration tests, and CI configuration are now in place, and the local build/test/Clippy checks pass.
 
-The main remaining technical gaps are systematic secret zeroization, residual panic and silent-fallback paths, strict settings handling, and beacon rate/size controls. Documentation synchronization, MSRV declaration, persistent logging, and external-tool fallbacks also require explicit decisions.
+The main remaining technical gaps are incomplete zeroization of temporary signing-key material, residual `.unwrap()`/`.expect()` call sites and silent-fallback paths, strict settings handling, and beacon rate/size controls. The intended trust policy for SSH unreachable-host and `known_hosts` write-failure paths also needs explicit confirmation. Documentation synchronization, MSRV declaration, persistent logging, and external-tool fallbacks require explicit decisions.
 
 This refresh does **not** certify the project as secure or declare version 0.3.0 or 1.0.0 ready for release. Release readiness should be reassessed against explicit criteria, the remaining findings, and current hosted CI results.
