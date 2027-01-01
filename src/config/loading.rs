@@ -4,7 +4,6 @@
 
 use std::collections::HashSet;
 use std::env;
-use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 
@@ -103,7 +102,7 @@ pub fn create_device_config(config_dir: &Path, name: &str) -> Result<Device, Str
 
     // Save to the device's own directory
     let dir = device_dir(config_dir, name);
-    if let Err(e) = fs::create_dir_all(&dir) {
+    if let Err(e) = super::ensure_dir(&dir) {
         return Err(format!("cannot create device directory: {}", e));
     }
 
@@ -163,7 +162,7 @@ pub fn load_config() -> Conf {
     let config_dir = root_config_dir.join(super::GIT_DIR);
 
     // Ensure root config directory exists
-    if let Err(e) = fs::create_dir_all(&root_config_dir) {
+    if let Err(e) = super::ensure_dir(&root_config_dir) {
         die(&format!(
             "cannot initialize config directory {}: {}",
             root_config_dir.display(),
@@ -172,7 +171,7 @@ pub fn load_config() -> Conf {
     }
 
     // Ensure git config directory exists and is a git repository
-    if let Err(e) = fs::create_dir_all(&config_dir) {
+    if let Err(e) = super::ensure_dir(&config_dir) {
         die(&format!(
             "cannot initialize git config directory {}: {}",
             config_dir.display(),
@@ -214,7 +213,7 @@ pub fn load_config() -> Conf {
 
     // Create devices directory in the git layer
     let devices_dir = config_dir.join(DEVICES_DIR);
-    if let Err(e) = fs::create_dir_all(&devices_dir) {
+    if let Err(e) = super::ensure_dir(&devices_dir) {
         die(&format!("cannot create devices directory: {}", e));
     }
 

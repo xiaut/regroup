@@ -64,14 +64,7 @@ fn lock() -> MutexGuard<'static, ()> {
 /// not-yet-verified data) and return its path.
 pub fn ensure_tmp_dir(root: &Path) -> io::Result<PathBuf> {
     let dir = tmp_layer(root);
-    fs::create_dir_all(&dir)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        // Best effort: a restrictive mode on the overlay, never a reason
-        // to fail.
-        let _ = fs::set_permissions(&dir, fs::Permissions::from_mode(0o700));
-    }
+    super::ensure_dir(&dir)?;
     Ok(dir)
 }
 
@@ -83,18 +76,20 @@ pub fn ensure_tmp_dir(root: &Path) -> io::Result<PathBuf> {
 fn write_tmp_file(root: &Path, path: &Path, write: impl Fn(&Path) -> io::Result<()>) -> io::Result<()> {
     ensure_tmp_dir(root)?;
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        super::ensure_dir(parent)?;
     }
-    match write(path) {
+    let result = match write(path) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => {
             ensure_tmp_dir(root)?;
             if let Some(parent) = path.parent() {
-                fs::create_dir_all(parent)?;
+                super::ensure_dir(parent)?;
             }
             write(path)
         }
         result => result,
-    }
+    };
+    result?;
+    super::set_file_permissions(path)
 }
 
 /// Path of `rel` inside the git layer.
@@ -363,7 +358,7 @@ pub fn write_tmp_user_file(root: &Path, device: &str, user: &str) -> io::Result<
         "first_seen": entry.first_seen,
     });
     let text = serde_json::to_string_pretty(&value)?;
-    write_tmp_file(root, &path, |p| fs::write(p, &text))?;
+    write_tmp_file(root, &path, |p| super::write_private_file(p, &text))?;
     crate::ui::log(&format!(
         "  - tmp/ overlay: wrote {rel} (temporary user — never committed or synced)"
     ));
@@ -410,6 +405,36 @@ mod tests {
             use std::os::unix::fs::PermissionsExt;
             let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
             assert_eq!(mode, 0o700, "tmp/ must be 0700");
+
+            fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+            ensure_tmp_dir(&root).unwrap();
+            let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "existing tmp/ must be tightened to 0700");
+        }
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tmp_writes_set_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_root("write-permissions");
+        let device_path = write_tmp_device_file(&root, "laptop", &sample_device("laptop")).unwrap();
+        let user_path = write_tmp_user_file(&root, "laptop", "alice").unwrap();
+
+        for path in [&device_path, &user_path] {
+            let mode = fs::metadata(path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "{} must be owner-only", path.display());
+        }
+        for dir in [
+            root.join(TMP_DIR),
+            root.join("tmp/devices"),
+            root.join("tmp/devices/laptop"),
+            root.join("tmp/devices/laptop/users"),
+        ] {
+            let mode = fs::metadata(&dir).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o700, "{} must be owner-only", dir.display());
         }
         let _ = fs::remove_dir_all(&root);
     }
@@ -538,6 +563,34 @@ mod tests {
         let effective = device_file(&root, "laptop").unwrap();
         assert_eq!(effective, git_device, "git/ wins once present");
         assert!(!path.exists(), "stale tmp/ placeholder purged on read");
+        let _ = fs::remove_dir_all(&root);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn tmp_write_retry_sets_owner_only_permissions() {
+        use std::cell::Cell;
+        use std::os::unix::fs::PermissionsExt;
+
+        let root = temp_root("retry-permissions");
+        let path = tmp_user_file(&root, "laptop", "alice");
+        let attempts = Cell::new(0);
+        write_tmp_file(&root, &path, |p| {
+            attempts.set(attempts.get() + 1);
+            if attempts.get() == 1 {
+                Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    "simulated missing overlay",
+                ))
+            } else {
+                fs::write(p, "{}")
+            }
+        })
+        .unwrap();
+
+        assert_eq!(attempts.get(), 2, "the write must be retried once");
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "retried writes must be owner-only");
         let _ = fs::remove_dir_all(&root);
     }
 
