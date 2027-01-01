@@ -269,7 +269,7 @@ pub fn device_name_taken(name: &str, home: &str, ssh_config: &Path) -> bool {
         name,
         &ssh_content,
         &root,
-        &load_config().devices,
+        &crate::config::loading::load_devices_at(&root),
     )
 }
 
@@ -286,7 +286,7 @@ pub fn find_name_conflicts(name: &str, home: &str, ssh_config: &Path) -> Vec<Nam
         name,
         &ssh_content,
         &root,
-        &load_config().devices,
+        &crate::config::loading::load_devices_at(&root),
     )
 }
 
@@ -345,8 +345,8 @@ fn name_taken(
 /// to pick a new name for a device whose name is already taken.
 pub fn unique_device_name(desired: &str, home: &str, ssh_config: &Path) -> String {
     let ssh_content = fs::read_to_string(ssh_config).unwrap_or_default();
-    let known_devices = load_config().devices;
     let root = root_config_dir(home);
+    let known_devices = crate::config::loading::load_devices_at(&root);
     if !name_taken(desired, &ssh_content, &root, &known_devices) {
         return desired.to_string();
     }

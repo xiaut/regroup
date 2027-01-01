@@ -108,7 +108,7 @@ failures. See [ops module](modules/ops.md) and
 ### Unit Tests
 
 ```bash
-cargo test
+cargo test --lib --bins
 ```
 
 Runs all unit tests. Tests cover:
@@ -120,7 +120,24 @@ Runs all unit tests. Tests cover:
 
 ### Integration Tests
 
-Some tests require external tools (git, ssh-keyscan). These are skipped if the tools are not available.
+```bash
+cargo test --test workflow \
+  --test name_conflicts \
+  --test permissions
+```
+
+The `tests/` targets cover the signed-beacon → device-add → two-repository Git
+round-trip, name conflicts between distinct device identities, and Unix
+permission enforcement on new and rewritten config files and directories. Each
+scenario runs in a fresh child process with an allowlisted environment. A token,
+direct-child HOME, Git paths, and `TMPDIR` are verified under
+`target/integration-tests/` without following symlinks. Global Git configuration
+is empty and fake `ssh` / `ssh-keyscan` executables prevent real SSH access, so
+no developer HOME, known_hosts, credentials, or Git hooks are used.
+
+The integration tests require Unix, `git`, and `ssh-keygen`; missing tools fail
+the test explicitly. Run `cargo test` to include unit tests, integration tests,
+and doctests together.
 
 ### Test Structure
 

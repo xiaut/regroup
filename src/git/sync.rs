@@ -230,7 +230,7 @@ mod tests {
         git(&dir, &["config", "user.email", "t@t"]);
         git(&dir, &["config", "user.name", "t"]);
         git(&dir, &["config", "pull.rebase", "true"]);
-        dir
+        dir.canonicalize().unwrap()
     }
 
     fn commit_file(repo: &Path, name: &str) {
@@ -285,6 +285,7 @@ mod tests {
         let _ = fs::remove_dir_all(&remote);
         fs::create_dir_all(&remote).unwrap();
         git(&remote, &["init", "-q", "--bare", "-b", "main"]);
+        let remote = remote.canonicalize().unwrap();
         let missing = local.join("no-such-remote");
         let targets = vec![
             SyncTarget {

@@ -128,6 +128,25 @@ pub fn create_device_config(config_dir: &Path, name: &str) -> Result<Device, Str
     Ok(device)
 }
 
+/// Load every readable device through the proxy rooted at `root`.
+///
+/// Unlike [`load_config`], this does not read the process `HOME` or
+/// initialize repositories and settings: callers that already have an
+/// explicit configuration root can use it in isolation.
+pub fn load_devices_at(root: &Path) -> Vec<Device> {
+    let mut devices = Vec::new();
+    for name in super::proxy::merged_device_names(root) {
+        if let Some(device_path) = super::proxy::device_file(root, &name) {
+            match load_device_file(&device_path) {
+                Ok(device) => devices.push(device),
+                Err(e) => warn(&format!("skipping {}: {}", device_path.display(), e)),
+            }
+        }
+    }
+    devices.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
+    devices
+}
+
 // ============================================================
 // Main configuration loading
 // ============================================================
@@ -228,16 +247,7 @@ pub fn load_config() -> Conf {
     // Load all device configurations through the proxy: one effective
     // device.json per device, merging git/devices/ with tmp/devices/
     // (git/ wins on overlap, overlapping tmp/ files purged lazily).
-    let mut devices: Vec<Device> = Vec::new();
-
-    for name in super::proxy::merged_device_names(&root_config_dir) {
-        if let Some(device_path) = super::proxy::device_file(&root_config_dir, &name) {
-            match load_device_file(&device_path) {
-                Ok(device) => devices.push(device),
-                Err(e) => warn(&format!("skipping {}: {}", device_path.display(), e)),
-            }
-        }
-    }
+    let devices = load_devices_at(&root_config_dir);
 
     // The local device is NOT implicitly added to the shared
     // configuration: it joins only when the user explicitly asks for it —
@@ -279,9 +289,6 @@ pub fn load_config() -> Conf {
             }
         }
     }
-
-    // Sort devices by name for consistent ordering
-    devices.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
 
     if devices.is_empty() {
         warn(&format!(
