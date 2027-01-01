@@ -4,15 +4,15 @@ Work through the sections below **in order**; each one is mandatory.
 
 ## 1. Fetch Remote Branches First
 
-Before starting ANY work on this repository — and in particular before creating a worktree for a branch or a pull request — fetch all remote branches so that you always start from up-to-date code:
+Before starting ANY work on this repository — and in particular before creating a worktree for a branch or a pull request — fetch the selected remote's branches so that you always start from up-to-date code:
 
 ```bash
-git fetch --all --prune
+git fetch <remote> --prune
 ```
 
-Do not create branches, worktrees, or PRs from stale local refs. After fetching, base your work on the up-to-date remote-tracking refs (e.g. `origin/<branch>`).
+Do not create branches, worktrees, or PRs from stale local refs. After fetching, base your work on the up-to-date remote-tracking refs (e.g. `<remote>/<branch>`).
 
-Script `scripts/bootstrap.sh` (scripts/README.md) — bundles this fetch with §2.
+Script `scripts/bootstrap.sh <remote>` (scripts/README.md) — bundles this fetch with §2.
 
 ## 2. Load Project Context
 
@@ -25,7 +25,7 @@ cat Cargo.toml
 
 These commands give you the complete project structure and configuration that you need for every task — without them, you lack essential context. For additional documentation, see the `docs/` directory.
 
-Script `scripts/bootstrap.sh` (scripts/README.md) — runs §1 + §2 in one step.
+Script `scripts/bootstrap.sh <remote>` (scripts/README.md) — runs §1 + §2 in one step.
 
 ## 3. Specification Before Implementation
 
@@ -38,20 +38,20 @@ Working on a new (worktree, branch, PR) is **implicit**: once the specification 
 Any work that is not on `main` in the main checkout implies a **worktree** + a dedicated **branch** + a **pull request opened on the first commit** — as a **draft** if the work is not ready yet. Create the worktree **inside this repository directory** — never next to it or anywhere else outside it:
 
 ```bash
-git worktree add .worktrees/<name> -b <branch> origin/<branch>
+git worktree add .worktrees/<name> -b <branch> <remote>/<branch>
 ```
 
 Working outside the approved working directory triggers an "outside workdir" approval prompt to the developer; a worktree under `.worktrees/` stays inside the repo, so that approval is never asked.
 
-Script `scripts/new-work.sh <name> <branch> [base-ref]` (scripts/README.md) — worktree + branch + push in one step.
+Script `scripts/new-work.sh <remote> <name> <branch> [base-ref]` (scripts/README.md) — worktree + branch + push in one step.
 
 Rules:
 
 - Use a descriptive worktree name — the branch name or the PR number (e.g. `.worktrees/pr-42`)
 - `.worktrees/` is ignored via the committed `.gitignore`, so the main worktree's `git status` stays clean
 - Do all work for that branch/PR inside its worktree; do not check out branches in the main worktree
-- Push the branch and open the PR on the **first commit** — as a **draft** while the work is not ready — so every branch is backed by an open PR from the start. Script `scripts/first-commit.sh "<msg>"` (scripts/README.md) — commit with the required trailer + push + `gh pr create --draft` if missing
-- You — the agent — decide when the PR is ready for review: as soon as your work is done, mark the PR **ready for review** yourself (it must no longer be in a draft state) — do not leave it in draft and do not ask the developer to flip it for you. Script `scripts/finish-pr.sh` (scripts/README.md) — `gh pr ready` + prints the two test reminders below
+- Push the branch and open the PR on the **first commit** — as a **draft** while the work is not ready — so every branch is backed by an open PR from the start. Script `scripts/first-commit.sh <remote> "<msg>"` (scripts/README.md) — commit with the required trailer + push + `gh pr create --draft` if missing
+- You — the agent — decide when the PR is ready for review: as soon as your work is done, mark the PR **ready for review** yourself (it must no longer be in a draft state) — do not leave it in draft and do not ask the developer to flip it for you. Script `scripts/finish-pr.sh <remote>` (scripts/README.md) — `gh pr ready` + prints the two test reminders below
 - One (worktree, branch, PR) tuple per session: if more work is requested in the same session **and it needs this session's context**, reuse the same worktree and branch — and if that PR has already been merged, open a **new PR on the same branch**, never a second worktree/branch
 - **Hand off context-free work to a new session via the TODO folder**: a fix or improvement that would need a new PR but does **not** need this session's context — including anything unrelated or only slightly related to the current task — must not be started in this session (the one-tuple rule is enforced, not relaxed). Hand it off as a TODO entry in the `TODO/` folder — see `TODO/README.md` for TODO management (when to add an entry, how to write it, and how to spin up work on TODOs).
 - Keep the worktree in place while the PR is open so the developer can test
@@ -69,7 +69,7 @@ git pull && git switch <branch> && cargo run
 - The first one is printed only if the worktree exists at `.worktrees/<name>` **and** `cargo run` actually exercises this change; for a change `cargo run` cannot test (e.g. docs-only), print a one-line note instead of the command.
 - The second one is printed only if `<branch>` still exists and the same `cargo run` caveat applies; it is for the main checkout and stays the developer's call — never check out the branch there yourself.
 
-If neither reminder is accurate, end your reply without them. Script `scripts/finish-pr.sh` (scripts/README.md) — prints each reminder only when mechanically accurate (worktree and branch exist); whether `cargo run` exercises the change stays the agent's judgment.
+If neither reminder is accurate, end your reply without them. Script `scripts/finish-pr.sh <remote>` (scripts/README.md) — prints each reminder only when mechanically accurate (worktree and branch exist); whether `cargo run` exercises the change stays the agent's judgment.
 
 ## 5. Never Work Outside the Workdir — Temporary Files in `.vibe/tmp/`
 
@@ -90,14 +90,14 @@ mkdir -p .vibe/tmp
 
 When the PR is merged — or when the developer explicitly asks — and the branch is no longer needed in this session, clean up in this order:
 
-1. Fetch so the local refs reflect the merge: `git fetch --all --prune`
-2. Update the local `main` branch if possible: in the main checkout run `git merge --ff-only origin/main`. Fast-forward only — never reset, never force; if that is not possible (diverged local `main`, conflicting uncommitted changes), leave `main` as is and report it.
+1. Fetch so the local refs reflect the merge: `git fetch <remote> --prune`
+2. Update the local `main` branch if possible: in the main checkout run `git merge --ff-only <remote>/main`. Fast-forward only — never reset, never force; if that is not possible (diverged local `main`, conflicting uncommitted changes), leave `main` as is and report it.
 3. Remove the worktree: `git worktree remove .worktrees/<name>`, then `git worktree prune`
-4. Delete the branch — local and remote — but only after checking that its actual content has been merged into `main`: `git diff origin/main <branch>` must be empty. Do not gate on `git cherry origin/main <branch>` — the two checks are not equivalent: after a clean squash merge, cherry shows `-` for the squashed commit, while a branch whose tree matches `origin/main` but whose patch-id differs still shows `+` alongside an empty diff. The empty diff is the authoritative check. Do not rely on `git branch --merged` alone — a squash merge does not make the branch an ancestor of `main`. If anything on the branch is not merged, keep the branch and report what is missing. Only then: `git branch -D <branch>` (only possible after step 3, since the branch is checked out in the worktree; `-D` rather than `-d`, since a squash merge leaves the branch a non-ancestor of `main` even when its tree matches) and `git push origin --delete <branch>`
+4. Delete the branch — local and remote — but only after checking that its actual content has been merged into `main`: `git diff <remote>/main <branch>` must be empty. Do not gate on `git cherry <remote>/main <branch>` — the two checks are not equivalent: after a clean squash merge, cherry shows `-` for the squashed commit, while a branch whose tree matches `<remote>/main` but whose patch-id differs still shows `+` alongside an empty diff. The empty diff is the authoritative check. Do not rely on `git branch --merged` alone — a squash merge does not make the branch an ancestor of `main`. If anything on the branch is not merged, keep the branch and report what is missing. Only then: `git branch -D <branch>` (only possible after step 3, since the branch is checked out in the worktree; `-D` rather than `-d`, since a squash merge leaves the branch a non-ancestor of `main` even when its tree matches) and `git push <remote> --delete <branch>`
 
 Do not check out another branch in the main checkout — that stays the developer's call.
 
-Script `scripts/merged-cleanup.sh <name> <branch>` (scripts/README.md) — runs steps 1–4 in this order.
+Script `scripts/merged-cleanup.sh <remote> <name> <branch>` (scripts/README.md) — runs steps 1–4 in this order.
 
 ## 7. Reporting — Short Citations Only
 
