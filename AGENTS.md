@@ -75,7 +75,7 @@ If neither reminder is accurate, end your reply without them. Script `scripts/fi
 
 Never create, read, modify, or delete anything outside the workdir — not in `/tmp`, not in `$HOME`, not anywhere else. Working outside the approved working directory triggers an "outside workdir" approval prompt to the developer, so keep every file operation inside the worktree.
 
-Always use relative paths for all work inside the repository, including file operations, shell commands, Git operations, and scripts. Use paths relative to the current worktree rather than absolute repository paths; this helps smart approve recognize that the work stays inside the approved workdir.
+Always use relative paths for all work inside the repository, including file operations, shell commands, Git operations, and scripts. Use paths relative to the current worktree rather than absolute repository paths. Relative paths must not contain `..` segments. This helps smart approve recognize that the work stays inside the approved workdir.
 
 When temporary or scratch files are needed (prototypes, fetched data, throwaway scripts, working notes), put them in a tmp folder **inside the worktree**, under `.vibe/tmp/`:
 
