@@ -4,9 +4,10 @@ Work through the sections below **in order**; each one is mandatory.
 
 ## 1. Fetch Remote Branches First
 
-Before starting ANY work on this repository — and in particular before creating a worktree for a branch or a pull request — fetch the selected remote's branches so that you always start from up-to-date code:
+Before starting ANY work on this repository — and in particular before creating a worktree for a branch or a pull request — list the available remotes and select one, then fetch the selected remote's branches so that you always start from up-to-date code:
 
 ```bash
+git remote
 git fetch <remote> --prune
 ```
 
