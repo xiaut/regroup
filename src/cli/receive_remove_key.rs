@@ -96,8 +96,7 @@ pub fn handle_receive_remove_key() -> Result<(), String> {
             
             let filename = path.file_name().and_then(|n| n.to_str()).unwrap_or("");
             // Filename format: from_user@from_device->to_user.json
-            if filename.ends_with(".json") {
-                let base_name = &filename[..filename.len()-5]; // Remove .json
+            if let Some(base_name) = filename.strip_suffix(".json") {
                 let parts: Vec<&str> = base_name.split("->").collect();
                 if parts.len() == 2 {
                     let from_part = parts[0];

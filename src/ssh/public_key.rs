@@ -307,10 +307,7 @@ pub fn compute_fingerprint_from_public_key(public_key: &str) -> Option<SshFinger
     };
 
     // Normalize: extract just key_type and key_base64 (ignore hostname/comment if present)
-    let key_only = match normalize_public_key(public_key) {
-        Some(k) => k,
-        None => return None,
-    };
+    let key_only = normalize_public_key(public_key)?;
 
     // Write the public key to ssh-keygen's stdin
     if let Some(mut stdin) = child.stdin.take() {

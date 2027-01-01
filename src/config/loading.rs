@@ -280,7 +280,7 @@ pub fn load_config() -> Conf {
     }
 
     // Sort devices by name for consistent ordering
-    devices.sort_by(|a, b| a.name.as_str().cmp(&b.name.as_str()));
+    devices.sort_by(|a, b| a.name.as_str().cmp(b.name.as_str()));
 
     if devices.is_empty() {
         warn(&format!(

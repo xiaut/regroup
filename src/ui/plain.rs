@@ -62,7 +62,7 @@ impl PlainUi {
             }
             Question::AddDevice(def, name, ip, fingerprint) => {
                 let hints: Vec<String> = def.bindings.iter()
-                    .map(|b| format!("{}", b.label))
+                    .map(|b| b.label.to_string())
                     .collect();
                 format!(
                     "Add {name} ({ip}) to config? SSH key fingerprint: {fingerprint} — confirm to trust this key [{}]:",
@@ -71,7 +71,7 @@ impl PlainUi {
             }
             Question::ConfirmDeviceKey(def, name, ip, fingerprint) => {
                 let hints: Vec<String> = def.bindings.iter()
-                    .map(|b| format!("{}", b.label))
+                    .map(|b| b.label.to_string())
                     .collect();
                 format!(
                     "Trust {name} ({ip})? SSH key fingerprint: {fingerprint} [{}]:",
@@ -83,19 +83,19 @@ impl PlainUi {
             }
             Question::Delete(def, name) => {
                 let hints: Vec<String> = def.bindings.iter()
-                    .map(|b| format!("{}", b.label))
+                    .map(|b| b.label.to_string())
                     .collect();
                 format!("Delete {name}? [{}]:", hints.join("/"))
             }
             Question::Wipe(def, count) => {
                 let hints: Vec<String> = def.bindings.iter()
-                    .map(|b| format!("{}", b.label))
+                    .map(|b| b.label.to_string())
                     .collect();
                 format!("Wipe the ENTIRE configuration ({count} device block(s))? [{}]:", hints.join("/"))
             }
             Question::SetupCd(def, file) => {
                 let hints: Vec<String> = def.bindings.iter()
-                    .map(|b| format!("{}", b.label))
+                    .map(|b| b.label.to_string())
                     .collect();
                 format!("Install 'regroup-cd' in ~/{file}? [{}]:", hints.join("/"))
             }
@@ -109,7 +109,7 @@ impl PlainUi {
             }
             Question::InstallKey(def, device, user) => {
                 let hints: Vec<String> = def.bindings.iter()
-                    .map(|b| format!("{}", b.label))
+                    .map(|b| b.label.to_string())
                     .collect();
                 format!("Install an SSH key to {user}@{device}? [{}]:", hints.join("/"))
             }

@@ -70,7 +70,7 @@ pub fn generate_keypair() -> Result<(SigningKey, VerifyingKey), String> {
 
     // Create signing key from secret key (zeroized on drop via ed25519-dalek's
     // zeroize feature)
-    let signing_key = SigningKey::from_bytes(&*secret_key);
+    let signing_key = SigningKey::from_bytes(&secret_key);
     let verifying_key = signing_key.verifying_key();
     Ok((signing_key, verifying_key))
 }
@@ -157,7 +157,7 @@ pub fn load_private_key() -> Option<SigningKey> {
     let seed = Zeroizing::new(private_bytes.try_into().ok()?);
     // SigningKey::from_bytes takes a SecretKey (&[u8; 32])
     // In ed25519-dalek, the seed IS the secret key
-    let result = SigningKey::from_bytes(&*seed);
+    let result = SigningKey::from_bytes(&seed);
     Some(result)
 }
 
