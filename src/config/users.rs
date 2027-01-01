@@ -42,7 +42,7 @@ pub fn user_file_path(config_dir: &Path, device: &str, user: &str) -> PathBuf {
 /// Characters that would break the file-name conventions ('@' qualifies a
 /// remote member in connection names, '/' separates paths).
 pub(crate) fn sanitize_user(name: &str) -> String {
-    name.replace('@', "_").replace('/', "_").replace(' ', "_")
+    name.replace(['@', '/', ' '], "_")
 }
 
 /// Create the user file on the local device if it does not exist yet.

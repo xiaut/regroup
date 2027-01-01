@@ -450,16 +450,16 @@ pub fn add_device_to_config(
 
     // Try to load an existing device.json through the proxy (from a previous
     // pull in git/, or a tmp/ placeholder from a previous run)
-    if let Some(device_path) = crate::config::proxy::device_file(&root, name) {
-        if let Ok(existing_device) = crate::config::device::load_device_file(&device_path) {
-            if existing_device.ssh_public_key == device.ssh_public_key {
-                if update_ssh_config(home, ssh_config, name, &device.ip, &existing_device) {
-                    *new_count += 1;
-                    return Some(existing_device);
-                }
-            } else {
-                warn(&format!("existing device.json for {} has different SSH key than beacon", name));
+    if let Some(device_path) = crate::config::proxy::device_file(&root, name)
+        && let Ok(existing_device) = crate::config::device::load_device_file(&device_path)
+    {
+        if existing_device.ssh_public_key == device.ssh_public_key {
+            if update_ssh_config(home, ssh_config, name, &device.ip, &existing_device) {
+                *new_count += 1;
+                return Some(existing_device);
             }
+        } else {
+            warn(&format!("existing device.json for {} has different SSH key than beacon", name));
         }
     }
 

@@ -35,11 +35,6 @@ impl DeviceName {
         &self.0
     }
 
-    /// Convert to a String
-    pub fn to_string(&self) -> String {
-        self.0.clone()
-    }
-
     /// Check if the name is empty (should always be false due to validation)
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()

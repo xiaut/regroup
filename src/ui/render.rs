@@ -217,6 +217,10 @@ fn device_rows(
 
 /// The Devices pane: one table where each section opens with its
 /// divider row — localhost, added, detected.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pane rendering keeps its state inputs explicit"
+)]
 fn render_devices_pane(
     frame: &mut Frame,
     area: Rect,
@@ -273,8 +277,6 @@ pub struct KeyFlash {
 pub struct QuestionCtx<'a> {
     /// Text typed for the rename question.
     pub input: &'a str,
-    /// Devices waiting for a decision (drives the Idle hints).
-    pub pending: usize,
     /// Whether the help panel is shown.
     pub help: bool,
     /// Which pane is currently active.
@@ -614,6 +616,10 @@ pub fn render_users_panel(
 /// lone full-screen panel keeps plain borders.
 /// When in MainMenu, the dashboard shows the Devices pane on top (full
 /// width) and the Logs pane below.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "pane rendering keeps its state inputs explicit"
+)]
 pub fn render_all_panes(
     frame: &mut Frame,
     area: Rect,
@@ -888,7 +894,6 @@ mod tests {
     fn ctx(input: &str) -> QuestionCtx<'_> {
         QuestionCtx {
             input,
-            pending: 0,
             help: false,
             active_pane: ActivePane::main_menu(),
             navigation: Navigation {

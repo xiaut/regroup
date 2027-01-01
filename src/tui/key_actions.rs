@@ -69,6 +69,10 @@ fn refresh_host_block(home: &str, to_device: &str, to_ip: &str, to_port: u16) {
 /// file names); `to_ip` is the address the device advertised in its beacon,
 /// used as the actual SSH transport target — the name is never resolved
 /// (no DNS, no ~/.ssh/config alias, which regroup writes itself).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the interactive call sites pass each key-action input explicitly"
+)]
 pub fn install_key_action(
     home: &str,
     config_dir: &Path,
@@ -207,6 +211,10 @@ pub fn install_key_action(
 ///
 /// `to_device` is the logical device name; `to_ip` is the beacon-advertised
 /// address used as the actual SSH transport target (see install_key_action).
+#[allow(
+    clippy::too_many_arguments,
+    reason = "the interactive call sites pass each key-action input explicitly"
+)]
 pub fn remove_key_action(
     home: &str,
     config_dir: &Path,

@@ -1,0 +1,57 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  linux:
+    name: Linux build, test, and Clippy
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - name: Build
+        run: cargo build --locked
+      - name: Test
+        run: cargo test --locked
+      - name: Clippy
+        run: cargo clippy -- -D warnings
+
+  audit:
+    name: cargo audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: rustsec/actions/cargo-audit-install@main
+      - name: Audit dependencies
+        run: cargo audit
+
+  termux:
+    name: Termux AArch64 build
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build in Termux
+        run: |
+          docker run --rm --privileged \
+            --volume "$PWD:/src:ro" \
+            termux/termux-docker:aarch64 \
+            bash -euc '
+              yes | pkg upgrade -y >/dev/null
+              pkg install -y rust >/dev/null
+              rustc --version
+              cargo --version
+              cp -r /src "$HOME/regroup"
+              cd "$HOME/regroup"
+              cargo build --release --locked
+            '

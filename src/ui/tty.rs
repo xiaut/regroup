@@ -559,10 +559,6 @@ impl TtyUi {
             });
             let question_ctx = QuestionCtx {
                 input,
-                pending: devices
-                    .iter()
-                    .filter(|d| d.section == DeviceSection::Detected)
-                    .count(),
                 help: *show_help,
                 active_pane: *active_pane,
                 navigation: *navigation,
@@ -645,7 +641,6 @@ mod tests {
     fn ctx(input: &str) -> QuestionCtx<'_> {
         QuestionCtx {
             input,
-            pending: 0,
             help: false,
             active_pane: ActivePane::main_menu(),
             navigation: Navigation {

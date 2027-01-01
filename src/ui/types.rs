@@ -184,9 +184,10 @@ impl SigningKeyState {
 /// Devices with the local or an added device selected).
 ///
 /// Navigation focus: which direction from center.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
 pub enum NavFocus {
     /// At center, no panel engaged - all panels visible (overview)
+    #[default]
     Center,
     /// Focus on the Devices panel (up from center)
     Devices,
@@ -212,12 +213,6 @@ pub struct Navigation {
     pub depth: Option<NavDepth>,
 }
 
-impl Default for NavFocus {
-    fn default() -> Self {
-        NavFocus::Center
-    }
-}
-
 impl Navigation {
     /// Create overview state (center, no panel engaged).
     pub const fn overview() -> Self {
@@ -225,31 +220,6 @@ impl Navigation {
             focus: NavFocus::Center,
             depth: None,
         }
-    }
-
-    /// Check if this is the overview state.
-    pub fn is_overview(&self) -> bool {
-        self.focus == NavFocus::Center && self.depth.is_none()
-    }
-
-    /// Check if a panel is at Selected depth.
-    pub fn is_selected(&self) -> bool {
-        self.depth == Some(NavDepth::Selected)
-    }
-
-    /// Check if a panel is at Fullscreen depth.
-    pub fn is_fullscreen(&self) -> bool {
-        self.depth == Some(NavDepth::Fullscreen)
-    }
-
-    /// Check if we're in the Users sub-panel.
-    pub fn in_users(&self) -> bool {
-        self.focus == NavFocus::Users
-    }
-
-    /// Check if we're in the Logs panel.
-    pub fn in_logs(&self) -> bool {
-        self.focus == NavFocus::Logs
     }
 
     /// Handle a navigation key press, return the new navigation state.

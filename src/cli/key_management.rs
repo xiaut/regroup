@@ -51,7 +51,10 @@ pub fn generate_key_pair(from_user: &str, to_device: &str) -> Result<PathBuf, St
         .arg("-f")
         .arg(&key_path)
         .arg("-C")
-        .arg(&format!("regroup:{}->{}@{}", from_user, from_user, to_device))
+        .arg(format!(
+            "regroup:{}->{}@{}",
+            from_user, from_user, to_device
+        ))
         .stdout(std::process::Stdio::piped())
         .stderr(std::process::Stdio::piped())
         .output()

@@ -62,7 +62,7 @@ fn format_name_conflicts(conflicts: &[NameConflict]) -> String {
     if messages.len() == 1 {
         messages[0].clone()
     } else {
-        format!("{}", messages.join(", "))
+        messages.join(", ")
     }
 }
 
@@ -169,11 +169,11 @@ pub fn run(ctx: &Context, udp_port: u16, beacons: &Receiver<BeaconDevice>) -> us
 
         // Sync navigation state from TtyUi back to state (navigation keys
         // update the TtyUi directly and return no action)
-        if let Some(nav) = tui.navigation() {
-            if nav != state.navigation {
-                state.navigation = nav;
-                state.active_pane = nav.active_pane();
-            }
+        if let Some(nav) = tui.navigation()
+            && nav != state.navigation
+        {
+            state.navigation = nav;
+            state.active_pane = nav.active_pane();
         }
 
         // The display always reflects the state after processing.
@@ -887,7 +887,7 @@ impl InteractiveState {
                         ctx.ssh_config,
                         stored_device.name.as_str(),
                         &device.ip,
-                        &stored_device,
+                        stored_device,
                     );
                     // Clean the known_hosts entries of the old IP so stale
                     // addresses do not linger — unless another known device
@@ -1752,7 +1752,7 @@ impl InteractiveState {
                 let user = entry.user;
                 // Connection file names sanitize their members (see
                 // config::connection), so mirror that here.
-                let sanitize = |s: &str| s.replace('@', "_").replace('/', "_").replace(' ', "_");
+                let sanitize = |s: &str| s.replace(['@', '/', ' '], "_");
                 let connection_file = format!(
                     "{}->{}@{}.json",
                     sanitize(&current_user),

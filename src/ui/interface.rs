@@ -130,15 +130,6 @@ impl Ui {
         }
     }
 
-    /// Get the current active pane (Tty UI only).
-    pub fn active_pane(&self) -> Option<ActivePane> {
-        if let Ui::Tty(ui) = self {
-            Some(ui.active_pane)
-        } else {
-            None
-        }
-    }
-
     /// Wait up to `timeout` for a user decision.
     pub fn poll_action(&mut self, timeout: Duration) -> Option<Action> {
         match self {
