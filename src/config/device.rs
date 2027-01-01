@@ -139,7 +139,7 @@ pub fn save_device_file(path: &Path, device: &Device) -> io::Result<()> {
     }
 
     let value = serde_json::Value::Object(obj);
-    fs::write(path, serde_json::to_string_pretty(&value)?)?;
+    super::write_private_file(path, serde_json::to_string_pretty(&value)?)?;
     Ok(())
 }
 
@@ -326,5 +326,29 @@ mod tests {
             loaded.signing_public_key.as_str(),
             device.signing_public_key.as_str()
         );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_device_file_sets_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = TempDir::new("permissions");
+        let path = dir.path("permissions.json");
+        fs::write(&path, "{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+        let device = Device {
+            name: DeviceName::new("permissions".to_string()).unwrap(),
+            ssh_public_key: SshPublicKey::from(crate::ssh::keys::test_keys::ed25519(1)),
+            signing_public_key: SigningPublicKeyB64::from("MCowBQYDK2VwAyEA=="),
+            port: 22,
+            port_explicit: false,
+            default_user: None,
+        };
+
+        save_device_file(&path, &device).expect("save must succeed");
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "device files must be owner-only");
     }
 }

@@ -234,9 +234,9 @@ pub fn save_connection(
         });
     }
     if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
+        super::ensure_dir(parent)?;
     }
-    fs::write(&path, serde_json::to_string_pretty(connection)?)?;
+    super::write_private_file(&path, serde_json::to_string_pretty(connection)?)?;
     Ok(())
 }
 
@@ -386,7 +386,7 @@ pub fn rename_device_in_connections(
         let new_path = dir.join(conn.filename_for(new_device).ok_or_else(|| {
             io::Error::other("the renamed device is not part of the connection")
         })?);
-        fs::write(&new_path, serde_json::to_string_pretty(&conn)?)?;
+        super::write_private_file(&new_path, serde_json::to_string_pretty(&conn)?)?;
         if new_path != path {
             fs::remove_file(&path)?;
         }
@@ -463,6 +463,20 @@ mod tests {
         // its own point of view.
         save_connection(&dir, "ordi", &conn, "alice").unwrap();
         save_connection(&dir, "laptop", &conn, "bob").unwrap();
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("devices/ordi/connections/alice->bob@laptop.json");
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "connection files must be owner-only");
+            let mode = fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "connection directories must be owner-only");
+        }
 
         let on_ordi = load_device_connections(&dir, "ordi").unwrap();
         assert_eq!(on_ordi.outgoing, vec![conn.clone()]);

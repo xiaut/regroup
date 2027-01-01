@@ -143,8 +143,11 @@ read that triggers it.
 
 ### Placement & Permissions
 
-`tmp/` lives at `~/.regroup-config/tmp/` and is created with mode `0700` (it may
-hold not-yet-verified data).
+`tmp/` lives at `~/.regroup-config/tmp/` and may hold not-yet-verified data. On
+Unix, device, settings, user, and connection JSON files are written with mode
+`0600`. Their configuration directories—including `git/`, `tmp/`, and per-device
+subdirectories—are created and maintained with mode `0700`. Saving an existing
+file or reusing an existing target directory tightens its permissions too.
 
 ### No Migration
 

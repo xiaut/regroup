@@ -59,12 +59,12 @@ pub fn ensure_local_user_file(config_dir: &Path, device: &str, user: &str) -> io
     let parent = path
         .parent()
         .ok_or_else(|| io::Error::other("user file path has no parent directory"))?;
-    fs::create_dir_all(parent)?;
+    super::ensure_dir(parent)?;
     let value = serde_json::json!({
         "name": entry.name,
         "first_seen": entry.first_seen,
     });
-    fs::write(&path, serde_json::to_string_pretty(&value)?)?;
+    super::write_private_file(&path, serde_json::to_string_pretty(&value)?)?;
     Ok(true)
 }
 
@@ -163,6 +163,21 @@ mod tests {
         let dir = temp_dir("once");
         assert!(ensure_local_user_file(&dir, "ordi", "alice").unwrap());
         assert!(!ensure_local_user_file(&dir, "ordi", "alice").unwrap());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let path = dir.join("devices/ordi/users/alice.json");
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600, "user files must be owner-only");
+            let mode = fs::metadata(path.parent().unwrap())
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700, "user directories must be owner-only");
+        }
+
         let users = load_device_users(&dir, "ordi").unwrap();
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].name, "alice");

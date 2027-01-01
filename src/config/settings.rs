@@ -64,7 +64,7 @@ pub fn save_global_settings(config_dir: &Path, settings: &GlobalSettings) -> io:
         "wait_secs": settings.wait_secs,
     });
 
-    fs::write(settings_path, serde_json::to_string_pretty(&value)?)?;
+    super::write_private_file(&settings_path, serde_json::to_string_pretty(&value)?)?;
     Ok(())
 }
 
@@ -105,6 +105,28 @@ mod tests {
         assert_eq!(loaded.udp_port, 4242);
         assert_eq!(loaded.wait_secs, 10);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn save_global_settings_sets_owner_only_permissions() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!(
+            "regroup-settings-permissions-test-{}",
+            std::process::id()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).expect("create temp dir");
+        let path = dir.join(GLOBAL_CONFIG_FILE);
+        fs::write(&path, "{}").unwrap();
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+
+        save_global_settings(&dir, &default_global_settings()).expect("save must succeed");
+
+        let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode, 0o600, "settings files must be owner-only");
         let _ = fs::remove_dir_all(&dir);
     }
 }

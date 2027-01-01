@@ -9,6 +9,10 @@
 //! The configuration persists what was previously discovered so devices can be
 //! reconnected even after restarts.
 
+use std::fs;
+use std::io;
+use std::path::Path;
+
 // ============================================================
 // Data types
 // ============================================================
@@ -80,6 +84,74 @@ pub const USERS_DIR: &str = "users";
 /// Local-only settings file: `$HOME/.regroup-config/settings.json` — outside
 /// the git repository, never synced.
 pub const GLOBAL_CONFIG_FILE: &str = "settings.json";
+
+// ============================================================
+// Filesystem permissions
+// ============================================================
+
+/// Tighten a configuration file to owner read/write on Unix.
+pub(crate) fn set_file_permissions(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+    Ok(())
+}
+
+/// Write a configuration file and restrict it to owner read/write on Unix.
+/// Applying the mode after every write also tightens existing files.
+pub(crate) fn write_private_file(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    fs::write(path, contents)?;
+    set_file_permissions(path)
+}
+
+#[cfg(unix)]
+fn ensure_dir_unix(path: &Path) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+
+    if path.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match fs::create_dir(path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+        Err(e) if e.kind() == io::ErrorKind::NotFound => {
+            // As with create_dir_all, recreate a missing parent and retry
+            // once. Each parent is chmodded before the next creation step,
+            // so even a restrictive umask cannot leave it inaccessible.
+            let Some(parent) = path
+                .parent()
+                .filter(|parent| !parent.as_os_str().is_empty())
+            else {
+                return Err(e);
+            };
+            ensure_dir_unix(parent)?;
+            match fs::create_dir(path) {
+                Ok(()) => {}
+                Err(retry) if retry.kind() == io::ErrorKind::AlreadyExists && path.is_dir() => {}
+                Err(retry) => return Err(retry),
+            }
+        }
+        Err(e) => return Err(e),
+    }
+    fs::set_permissions(path, fs::Permissions::from_mode(0o700))
+}
+
+/// Create a configuration directory and any missing parents with mode 0700
+/// on Unix. The explicit chmod also tightens an existing target directory.
+pub(crate) fn ensure_dir(path: &Path) -> io::Result<()> {
+    #[cfg(unix)]
+    {
+        ensure_dir_unix(path)
+    }
+    #[cfg(not(unix))]
+    {
+        fs::create_dir_all(path)
+    }
+}
 
 // ============================================================
 // Storage layout helpers
