@@ -47,8 +47,14 @@ fn run_live(mut cmd: Command) -> io::Result<Output> {
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let mut child = cmd.spawn()?;
-    let mut child_out = child.stdout.take().expect("piped stdout");
-    let mut child_err = child.stderr.take().expect("piped stderr");
+    let mut child_out = child
+        .stdout
+        .take()
+        .ok_or_else(|| io::Error::other("child stdout was not piped"))?;
+    let mut child_err = child
+        .stderr
+        .take()
+        .ok_or_else(|| io::Error::other("child stderr was not piped"))?;
     let out_acc = Arc::new(Mutex::new(Vec::new()));
     let err_acc = Arc::new(Mutex::new(Vec::new()));
     let pump_out = thread::spawn({
@@ -72,8 +78,16 @@ fn run_live(mut cmd: Command) -> io::Result<Output> {
         .map_err(|_| io::Error::other("stderr pump thread panicked"))?;
     let _ = out_result;
     let _ = err_result;
-    let stdout = std::mem::take(&mut *out_acc.lock().expect("pump threads joined without panic"));
-    let stderr = std::mem::take(&mut *err_acc.lock().expect("pump threads joined without panic"));
+    let stdout = std::mem::take(
+        &mut *out_acc
+            .lock()
+            .map_err(|_| io::Error::other("stdout accumulator mutex poisoned"))?,
+    );
+    let stderr = std::mem::take(
+        &mut *err_acc
+            .lock()
+            .map_err(|_| io::Error::other("stderr accumulator mutex poisoned"))?,
+    );
     record_lines(&stdout);
     record_lines(&stderr);
     Ok(Output {

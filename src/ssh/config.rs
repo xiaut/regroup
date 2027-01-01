@@ -349,4 +349,23 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let _ = fs::remove_dir_all(&dir2);
     }
+
+    #[test]
+    fn config_read_errors_are_propagated_without_overwriting() {
+        let (dir, path) = test_config("read-error");
+        // Invalid UTF-8 makes read_to_string fail even though the path
+        // exists. Treating this as an empty config would overwrite data.
+        fs::write(&path, [0xff, 0xfe]).unwrap();
+
+        let err = update_block(&path, "laptop", "2.2.2.2", 22, false, None, &[])
+            .unwrap_err();
+        assert_eq!(err.kind(), io::ErrorKind::InvalidData);
+        assert!(err.to_string().contains("cannot read"));
+        assert!(err.to_string().contains(&path.display().to_string()));
+        assert!(remove_block(&path, "laptop").is_err());
+        assert!(rename_block(&path, "laptop", "thinkpad").is_err());
+        assert_eq!(fs::read(&path).unwrap(), vec![0xff, 0xfe]);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }
