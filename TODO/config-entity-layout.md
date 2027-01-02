@@ -1,12 +1,12 @@
-# Commit-authoritative recursive configuration — minimal draft specification
+# Commit-authoritative recursive configuration — base specification
 
-## Status — final review; implementation not authorized
+## Status — base approved; phase approval required before implementation
 
-This entry records the reviewed base specification after successive
-simplification decisions. It is submitted for explicit approval and is **not**
-implementation authorization.
+The developer has explicitly approved this base specification after successive
+simplification decisions. This approval is **not implementation authorization**.
+No implementation phase is approved yet.
 
-Phase-specific details listed near the end must also be approved before the
+Phase-specific details listed near the end must be approved before the
 corresponding implementation phase starts (AGENTS.md §3).
 
 The project default remains **no backward compatibility**
@@ -16,7 +16,7 @@ proposed.
 With the developer's explicit authorization, `TODO/user-repositories.md` is
 updated in the same PR to use the same commit-authoritative model. Its
 repository-synchronization policies remain a separate, explicitly postponed
-draft and are not approved by decisions in this entry.
+draft and are not approved by this base approval.
 
 ## Authoritative state
 
@@ -506,9 +506,8 @@ At minimum, cover:
 6. **Every future collection:** schema, program enrollment rules, lifecycle,
    and tests. Repository rename policy remains in `TODO/user-repositories.md`.
 
-Explicit approval of this base and of the phase-gate policy is required before
-implementation. Each phase must then receive approval of its detailed
-specification (AGENTS.md §3).
+The base specification is approved. Implementation remains unauthorized until
+each phase's detailed specification receives explicit approval (AGENTS.md §3).
 
 ## References
 
