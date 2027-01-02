@@ -15,8 +15,10 @@ PR must delete this TODO entry in the same branch (TODO/README.md).
 
 The declaration layout, identifiers, and commit-authoritative synchronization
 below follow `TODO/config-entity-layout.md`. Any local commit producing a valid
-tree is accepted; UI enrollment and lifecycle rules are conventions, not Git
-invariants. No `tmp/`, `pending/`, `operations/`, or `suppressions/` state is
+tree is accepted, and synchronization applies it without rechecking file
+responsibility or origin. Program write-responsibility rules apply only to the
+program's own file modifications, not manual Git edits or synchronization
+acceptance. No `tmp/`, `pending/`, `operations/`, or `suppressions/` state is
 proposed. Out-of-Git provisioning retains target-side authorization.
 Repository-synchronization policies remain independent drafts.
 
@@ -43,14 +45,15 @@ call to the existing `sync_git()` function.
   `devices/<device>/users/<user>/repositories/<repository>/_.json`, following
   the recursive entity layout in `TODO/config-entity-layout.md`. The repository
   name comes from the path and is not duplicated in a `name` field.
-- Use read-only scans to propose repositories. The UI requires explicit,
-  confirmed, non-dry-run enrollment or re-enrollment, but this is a workflow
-  convention: any manually created valid declaration commit is also accepted.
+- Use read-only scans to propose repositories. The program requires explicit,
+  confirmed, non-dry-run enrollment or re-enrollment for its own edits, but this
+  write-responsibility rule is not a Git invariant: manual valid declaration
+  commits are accepted and synchronization does not recheck responsibility.
 - Make the newest integrated commit authoritative for declaration additions and
   deletions. Deletion removes only the declaration, not the underlying
   repository, and creates no marker; a later valid commit may recreate it.
-  UI re-enrollment is a convention, not a Git invariant. Repository rename
-  policy remains open.
+  Program re-enrollment rules govern only the program's own edits; manual valid
+  commits are accepted. Repository rename policy remains open.
 - Use the repository **directory name as its identity**. The developer
   accepted the resulting homonym risk; no origin URL or dedicated repository
   UUID will be used for matching in this proposal.
@@ -117,10 +120,10 @@ Identifiers must follow the strict syntax in `TODO/config-entity-layout.md`,
 not the current lossy filename sanitization.
 
 Any local user may author a valid declaration commit touching any tree, and
-manual synchronization propagates it without remote configuration
-re-approval. The UI convention is that a user enrolls their own declarations,
-but this is not enforced by Git. Out-of-Git actions still require separate
-target-side authorization.
+manual synchronization propagates it without remote configuration re-approval
+or a responsibility recheck. The program's rule that a user enrolls their own
+declarations guides only the program's own edits. Out-of-Git actions still
+require separate target-side authorization.
 
 Declarations in the newest integrated commit describe the desired managed
 state, **not** proof of enrollment, a reliable current inventory, or
@@ -140,13 +143,15 @@ The UI workflow is:
 3. Present candidates and relevant Git history without writing declarations.
    Scans, read-only startup, and dry-run never create or remove declarations.
 4. Ask for explicit UI confirmation before enrollment or re-enrollment. This is
-   an application convention, not proof required by Git.
+   a program write-responsibility rule for its own edits, not a Git acceptance
+   condition; synchronization does not recheck it.
 5. Write the selected declaration at
    `devices/<device>/users/<user>/repositories/<repository>/_.json` and commit
    it. A manually created valid declaration commit is also accepted.
 6. After all devices are found, run manual synchronization. The newest
-   integrated commit propagates without remote configuration re-approval, and
-   the program reloads from HEAD only after complete success.
+   integrated commit propagates without remote configuration re-approval or a
+   responsibility recheck, and the program reloads from HEAD only after complete
+   success.
 
 The newest integrated commit is authoritative for declaration deletion as well
 as addition. Deletion commits remove only the declaration, never the underlying
@@ -154,18 +159,18 @@ as addition. Deletion commits remove only the declaration, never the underlying
 recreate the declaration; the UI offers explicit re-enrollment as a convention.
 
 Recovery is forward-only through a revert or restored-content commit, followed
-by validation of the newest integrated tree. UI re-enrollment is the declared
-recovery convention, but manually created valid commits are accepted. Unsupported
-legacy paths are not restored verbatim. Device rename follows the same UI
-convention of committing path migration; user names are immutable in the UI.
-Repository rename, out-of-Git managed-remote cleanup, and enrollment UX remain
-open.
+by validation of the newest integrated tree. Program re-enrollment rules guide
+only the program's own edits; manually created valid commits are accepted and
+synchronization does not recheck responsibility. Unsupported legacy paths are
+not restored verbatim. Device rename follows the program workflow of committing
+path migration; user names are immutable in that workflow. Repository rename,
+out-of-Git managed-remote cleanup, and enrollment UX remain open.
 
 ## Authorization and target selection
 
-Detection, declaration, UI enrollment, and out-of-Git authorization are
+Detection, declaration, program enrollment, and out-of-Git authorization are
 distinct. A declaration in the newest commit describes desired configuration,
-not proof of UI enrollment or permission. A future specification must define
+not proof of program enrollment or permission. A future specification must define
 who may read, publish, provision, and change `updateInstead` for each
 repository/target; a manually created valid configuration commit grants none
 of these permissions.
@@ -342,9 +347,9 @@ Proposed rules requiring confirmation:
 
 A future approved implementation will likely need:
 
-1. a configuration module for repository declarations, UI enrollment
-   conventions, forward-only Git recovery, and validation without ownership
-   enforcement;
+1. a configuration module for repository declarations, program
+   write-responsibility rules, forward-only Git recovery, and validation with
+   synchronization applying Git without a responsibility recheck;
 2. a read-only scanner for immediate children of `~/git`;
 3. generic remote URL, naming, and out-of-Git authorization helpers;
 4. a branch/refspec planner separated from configuration-repository sync;
@@ -358,7 +363,7 @@ A future approved implementation will likely need:
    confirmation, commit-propagated declaration migration, and manual
    reconciliation;
 9. updates to `docs/storage.md`, `README.md`, and module documentation for the
-   approved layout, synchronization, and UI conventions;
+   approved layout, synchronization, and program write-responsibility rules;
 10. documentation and tests for each behavior rule.
 
 A low-risk implementation order is foundations and manual configuration
@@ -377,7 +382,8 @@ At minimum, cover:
   deterministic ordering, and acceptance of a valid declaration commit from any
   local user;
 - proof that scans, read-only startup, and dry-run never write declarations,
-  while UI enrollment remains explicit and manual valid commits are accepted;
+  while program enrollment rules guide its own edits and manual valid commits
+  are accepted without a synchronization responsibility recheck;
 - newest-integrated-commit authority for declaration addition, deletion, and
   later recreation, with no `tmp/`, pending state, or markers and no deletion of
   the underlying repository;
@@ -385,8 +391,9 @@ At minimum, cover:
   non-force failure marked incomplete, and HEAD reload without remote
   configuration re-approval;
 - forward-only revert or restored-content commits with newest-commit validation,
-  UI re-enrollment as a convention rather than a Git invariant, acceptance of
-  manual valid commits, and no verbatim unsupported legacy restoration;
+  program re-enrollment rules for its own edits only, acceptance of manual valid
+  commits without a synchronization responsibility recheck, and no verbatim
+  unsupported legacy restoration;
 - out-of-Git actions with target confirmation, plus offline/refused post-restart
   runbooks over actual trees and Git history without guaranteed request records
   or automatic rollback;
@@ -408,7 +415,7 @@ At minimum, cover:
   destination creation, existing-but-undeclared paths, declared homonyms, and
   proof that provisioning never overwrites an existing directory;
 - newest-commit deletion versus stale declarations, later valid recreation, and
-  UI re-enrollment convention through forward-only recovery;
+  program re-enrollment rules through forward-only recovery;
 - partial failure isolation, idempotence, authentication failures, both SSH
   directions, and dry-run comparisons of working trees, indexes, refs, and
   `.git/config`;
@@ -437,12 +444,12 @@ At minimum, cover:
    are target-first enrollment, declaration-free `receive-...` behavior, and
    initialization-failure reconciliation enforced?
 8. What additional declaration schema, manual stale-declaration removal policy,
-   UI enrollment/re-enrollment conventions, manual-commit acceptance tests, and
-   forward-only restoration and manual-reconciliation runbooks are required?
-   Identifier syntax follows `TODO/config-entity-layout.md`.
+   program write-responsibility and enrollment rules, manual-commit acceptance
+   tests, and forward-only restoration and manual-reconciliation runbooks are
+   required? Identifier syntax follows `TODO/config-entity-layout.md`.
 9. How do commit-authoritative device cascades/rename and manual synchronization
-   interact with read-only scans, UI enrollment conventions, manual valid
-   commits, out-of-Git confirmations and refusals, targets, managed-remote
+   interact with read-only scans, program write-responsibility rules, manual
+   valid commits, out-of-Git confirmations and refusals, targets, managed-remote
    markers, manual reconciliation, and repository rename?
 10. What remote naming and stable host-key managed-marker scheme prevents every
     collision?
@@ -455,7 +462,7 @@ At minimum, cover:
 
 - `TODO/README.md` — TODO handoff and implementation-PR deletion rule
 - `TODO/config-entity-layout.md` — commit-authoritative state, entity layout,
-  identifiers, manual synchronization, and UI conventions
+  identifiers, manual synchronization, and program write-responsibility rules
 - `docs/storage.md` — current storage rules to replace
 - `docs/contributing.md` — English documentation and compatibility policy
 - `src/config/loading.rs` — configuration repository initialization/loading

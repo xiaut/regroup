@@ -36,15 +36,17 @@ authoritative configuration state**, for both additions and deletions.
 No `tmp/`, `pending/`, `operations/`, `suppressions/`, tombstone, distributed
 journal, or global acknowledgment collection is proposed.
 
-## Any valid local commit, UI conventions only
+## Git authority and program write responsibility
 
-Any local user may author a commit touching any device, user, connection, or
-declaration tree. Synchronization propagates it without remote re-approval.
-The newest integrated tree must still pass structural and identifier
-validation.
+Git is globally authoritative. Any local user may author a commit touching any
+device, user, connection, or declaration tree. Synchronization applies the
+newest valid integrated commit **without rechecking file responsibility,
+ownership, origin, enrollment, or intent**. The tree must still pass structural
+and identifier validation.
 
-**There is no Git-level proof of ownership, origin, enrollment, or intent.**
-The following are application workflow conventions, not Git invariants:
+Program write-responsibility rules apply only when the program itself creates,
+modifies, or deletes files. They constrain its editing workflows, not manual
+Git edits or synchronization acceptance. These program rules include:
 
 - immediate confirmation before a persistent write;
 - immutable user names in the UI;
@@ -52,9 +54,11 @@ The following are application workflow conventions, not Git invariants:
 - explicit enrollment and re-enrollment of declarations in the UI;
 - confirmation before destructive UI operations.
 
-A manually created commit that produces a valid tree is accepted even if it
-bypasses those UI workflows. This permissiveness is intentional and means the
-model is not a security boundary between users or devices.
+**There is no Git-level proof of ownership, origin, enrollment, or intent.** A
+manually created commit that produces a valid tree is accepted even when it
+bypasses the program's write-responsibility rules. This permissiveness is
+intentional and means the model is not a security boundary between users or
+devices.
 
 Actions outside Git, such as installing an SSH key or provisioning a
 repository, remain separate operations requiring target-side authorization.
@@ -146,7 +150,7 @@ An unconfirmed candidate disappears on restart and must be rediscovered. No
 pending directory or staging branch is needed. Configuration state and actual
 SSH-key state are displayed as different kinds of information.
 
-### Other UI conventions
+### Other program workflow rules
 
 - User rename is not offered: a different name means a new user and new
   connections.
@@ -155,8 +159,8 @@ SSH-key state are displayed as different kinds of information.
   reference migration.
 - Declaration scans are read-only. Enrollment and re-enrollment require
   explicit UI confirmation.
-- Manual commits may bypass all these conventions and are still accepted when
-  the resulting tree is valid.
+- Manual commits may bypass these program workflow rules and are still accepted
+  when the resulting tree is valid.
 
 ## Manual synchronization
 
@@ -165,6 +169,10 @@ discovery with all devices found, an in-memory candidate, a confirmed direct
 commit, an optional target-authorized out-of-Git action, then manual
 synchronization. Synchronization follows the commit rather than preceding it.
 Initial repository creation is the bootstrap exception.
+
+Synchronization applies Git rather than making a new editing-authorization
+decision: it does not recheck the program's write-responsibility rules. Those
+rules govern only modifications made by the program itself.
 
 1. Refuse synchronization with uncommitted working-tree or index changes.
    Configuration changes must already have been committed through an explicit
@@ -196,10 +204,11 @@ invalid newest state by silently selecting an older one.
 - Recovery is **forward-only**: create a revert commit, or read historical
   content through current path helpers and create a new commit. Never reset
   history or check out an older commit as current.
-- UI restoration and re-enrollment confirmations are conventions only.
-  Manually created valid forward-only commits are accepted for all content;
-  newest-tree validation and the legacy-path prohibition remain mandatory.
-  Declarations use the UI re-enrollment convention, but manual valid commits
+- Program restoration and re-enrollment confirmations are write-responsibility
+  rules for the program's own edits, not Git acceptance conditions. Manually
+  created valid forward-only commits are accepted for all content; newest-tree
+  validation and the legacy-path prohibition remain mandatory. Declarations use
+  the program's re-enrollment rule for its own edits, but manual valid commits
   are accepted too.
 - Pre-layout history is audit-only unless explicitly transformed into the
   current layout. Never restore unsupported legacy paths verbatim.
@@ -231,8 +240,8 @@ No phase starts without approval of its detailed specification.
    distribution, and optional out-of-Git key workflows.
 4. **Manual synchronization:** fetch, fast-forward, divergence stop, validation,
    non-force push, incomplete status, and HEAD reload.
-5. **UI lifecycle and recovery:** immediate-confirmation workflows, UI
-   conventions, forward-only recovery, and manual runbooks.
+5. **Program lifecycle and recovery:** immediate-confirmation workflows,
+   write-responsibility rules, forward-only recovery, and manual runbooks.
 
 Documentation and tests accompany every phase. The PR implementing this TODO
 must delete this entry as required by `TODO/README.md`.
@@ -251,8 +260,9 @@ At minimum, cover:
   failure without removing the user;
 - acceptance of a valid commit authored by any local user, alongside rejection
   of invalid identifiers and structurally invalid trees;
-- documentation and tests distinguishing UI workflow conventions from manually
-  created valid commits;
+- documentation and tests distinguishing the program's write-responsibility
+  rules for its own edits from synchronization acceptance of manual valid
+  commits without a responsibility recheck;
 - clean-tree enforcement, fast-forward synchronization, divergence stop before
   push, non-force failure marking synchronization incomplete, and HEAD reload
   only after complete success;
@@ -278,9 +288,10 @@ At minimum, cover:
    and display of actual SSH state versus committed configuration.
 4. **Synchronization:** discovery target set, fetch authentication, manual merge
    UX, push-failure reporting, and bootstrap behavior.
-5. **Lifecycle/recovery:** UI confirmation flows, forward-only restoration
-   runbooks, and out-of-Git offline/refusal reconciliation.
-6. **Every future collection:** schema, UI enrollment conventions, lifecycle,
+5. **Lifecycle/recovery:** program write-responsibility and confirmation flows,
+   forward-only restoration runbooks, and out-of-Git offline/refusal
+   reconciliation.
+6. **Every future collection:** schema, program enrollment rules, lifecycle,
    and tests. Repository rename policy remains in `TODO/user-repositories.md`.
 
 Explicit approval of this base and of the phase-gate policy is required before
