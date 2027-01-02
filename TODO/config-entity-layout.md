@@ -15,7 +15,8 @@ proposed.
 
 With the developer's explicit authorization, `TODO/user-repositories.md` is
 updated in the same PR to use the same commit-authoritative model. Its
-repository-synchronization policies remain a separate draft.
+repository-synchronization policies remain a separate, explicitly postponed
+draft and are not approved by decisions in this entry.
 
 ## Authoritative state
 
@@ -29,11 +30,14 @@ authoritative configuration state**, for both additions and deletions.
   HEAD read-only but displays **synchronization required**. Discovery results
   are not configuration.
 - After each successful targeted synchronization, the program reloads from the
-  resulting HEAD. During mass synchronization, it loads every successfully
-  integrated result and emits warnings for failed or divergent targets. Partial
-  success does not invalidate the loaded state and is never presented as global
-  convergence. Additions are present and deletions are absent in the loaded
-  trees.
+  resulting HEAD. If a targeted push fails after integration, the operation
+  returns a publication error; the validated local HEAD is retained and
+  reloaded with an **integrated locally, not published** warning, and is never
+  rolled back. During mass synchronization, the program loads the last valid
+  cumulative HEAD, including every successfully integrated result, and emits
+  warnings for failed or divergent targets. Partial success does not invalidate
+  the loaded state and is never presented as global convergence. Additions are
+  present and deletions are absent in the loaded trees.
 - An invalid candidate is reported and never integrated. The last valid HEAD is
   retained only with an explicit warning identifying the excluded candidate; it
   is not silently presented as that candidate's state.
@@ -148,12 +152,14 @@ they are not silently normalized.
 4. Optionally install an SSH key afterward as a separate out-of-Git operation
    with target-side authorization. Skipping or failing that operation does not
    remove the committed user.
-5. Run manual synchronization for the chosen scope. Targeted synchronization
-   reloads only after successful fetch, integration, validation, and push;
-   fetch/push failures return an error and keep the previous HEAD, while
-   divergent or invalid targets are not integrated or pushed. Mass
-   synchronization loads every validated successful integration with warnings
-   and never claims global convergence.
+5. Run manual synchronization for the current selection scope. A selected
+   `user@device` uses targeted behavior: a fetch, divergence, or validation
+   failure before integration returns an error and keeps the previous HEAD. A
+   push failure after integration returns a publication error, retains and
+   reloads the validated local HEAD with an **integrated locally, not
+   published** warning, and never rolls it back. Main-menu and device scopes
+   use mass behavior: load every validated successful integration from the last
+   valid cumulative HEAD with warnings and never claim global convergence.
 
 An unconfirmed candidate disappears on restart and must be rediscovered. No
 pending directory or staging branch is needed. Configuration state and actual
@@ -173,12 +179,21 @@ SSH-key state are displayed as different kinds of information.
 
 ## Manual synchronization
 
-After bootstrap, every modification workflow uses scope-appropriate discovery:
-a selected `user@device` for targeted synchronization, or all discovered devices
-for mass synchronization. The order is read-only discovery, an in-memory
-candidate, a confirmed direct commit, an optional target-authorized out-of-Git
-action, then manual synchronization. Synchronization follows the commit rather
-than preceding it. Initial repository creation is the bootstrap exception.
+After bootstrap, every modification workflow uses discovery matching the
+current selection scope:
+
+- no device selected in the main menu: all discovered devices and all their
+  users;
+- a device selected: all users of that device;
+- a user selected on a device: only that `user@device`.
+
+The main-menu and device scopes use mass synchronization with partial-warning
+behavior, even when discovery yields only one target. The selected-user scope
+uses targeted behavior and is valid alone. The order is read-only discovery, an
+in-memory candidate, a confirmed direct commit, an optional target-authorized
+out-of-Git action, then manual synchronization. Synchronization follows the
+commit rather than preceding it. Initial repository creation is the bootstrap
+exception.
 
 Synchronization applies Git rather than making a new editing-authorization
 decision: it does not recheck the program's write-responsibility rules. Those
@@ -187,41 +202,57 @@ rules govern only modifications made by the program itself.
 1. Refuse synchronization with uncommitted working-tree or index changes.
    Configuration changes must already have been committed through an explicit
    operation.
-2. Choose the scope. A single `user@device` synchronization is valid alone;
-   mass synchronization targets every discovered device.
+2. Use the current selection scope defined above; do not implicitly broaden or
+   narrow it. Main-menu and device scopes are mass synchronizations. The
+   selected-user scope is targeted and valid alone.
 3. Fetch targets independently. A targeted fetch failure returns an error and
    keeps the previous HEAD. A mass fetch failure records a warning and continues
    with the other targets.
 4. For each fetched target in the chosen order, build a candidate cumulative
    tree from the last valid HEAD without advancing the authoritative HEAD, using
    a temporary ref, index, or worktree. Fast-forward the candidate when
-   possible. Isolate a divergent target with a warning, leave HEAD at the last
-   valid commit, and do not integrate or push that target until a reviewed
-   manual merge is made and the target is restarted. Continue other mass
-   targets. Do not automatically rebase and never force-push.
+   possible. For mass synchronization, isolate a divergent target with a
+   warning, leave HEAD at the last valid commit, and do not integrate or push
+   that target until a reviewed manual merge is made and the target is
+   restarted. Continue other mass targets. A targeted divergence returns an
+   error and keeps the previous HEAD. Do not automatically rebase and never
+   force-push.
 5. Validate the candidate **before advancing HEAD**: identifiers, each entity
    directory with all descendants, and references between entities at
    configuration-root level. A target counts as successfully integrated only
-   after its candidate validates and HEAD advances to it. If validation fails,
-   record a warning, leave HEAD at the last valid cumulative commit, do not push
-   that target, and continue other mass targets from that commit. A targeted
-   divergence or validation failure returns an error and keeps the previous
+   after its candidate validates and HEAD advances to it. Each valid target
+   advances the authoritative HEAD before the next target is processed;
+   advances are not deferred to a single final update. If validation fails,
+   leave HEAD at the last valid cumulative commit and do not push that target.
+   Mass synchronization records a warning and continues other targets from that
+   commit. A targeted validation failure returns an error and keeps the previous
    HEAD.
 6. After all targets, push only the last valid cumulative HEAD without force to
-   successfully integrated targets. A targeted push failure returns an error. A
-   mass push failure records a warning and does not roll back validated results.
-   Failed, divergent, or invalid targets are not pushed.
-7. Load only the last valid cumulative HEAD once, including every validated
-   integration. A targeted success reloads normally. Mass synchronization
-   reloads with warnings for fetch, divergence, validation, and push failures,
-   and never claims global convergence.
+   successfully integrated targets. A targeted push failure after integration
+   returns a publication error, retains the validated local HEAD, and does not
+   roll it back; a later synchronization may retry publication. A mass push
+   failure records a warning and does not roll back validated results. Targets
+   with failed fetches, divergence, or invalid candidates are not pushed.
+7. After integration attempts, load only the last valid cumulative HEAD once,
+   including every validated integration. A targeted success reloads normally.
+   A targeted push failure after integration also reloads the retained local
+   HEAD once with an **integrated locally, not published** warning. A targeted
+   fetch, divergence, or validation failure before integration returns an error
+   without loading the candidate and keeps the previous HEAD and loaded state.
+   Mass synchronization reloads with warnings for fetch, divergence, validation,
+   and push failures, and never claims global convergence.
+
+Each valid target therefore advances HEAD independently. An interrupted mass
+synchronization can leave a valid cumulative prefix; its restart presentation
+and warning recovery still require explicit approval.
 
 An invalid candidate never advances HEAD and is never loaded or pushed. The
 last valid HEAD is retained only with an explicit warning identifying the
 excluded target; it is not represented as that target's newest state. The
-affected target may receive a corrective fetch/pull. During mass
-synchronization, other valid candidates continue from the last valid cumulative
-HEAD.
+affected target may receive a corrective fetch/pull. The exact manual
+corrective procedure still requires approval and must not introduce automatic
+rebase or force-push. During mass synchronization, other valid candidates
+continue from the last valid cumulative HEAD.
 
 ## Validation and recovery
 
@@ -284,10 +315,14 @@ must delete this entry as required by `TODO/README.md`.
 At minimum, cover:
 
 - newest-commit authority for additions, deletions, and later re-creation;
-- uniform scope-appropriate order: discovery for a selected `user@device` or
-  all devices for mass synchronization, in-memory candidate, confirmed direct
-  commit, optional out-of-Git action, scoped manual synchronization, then reload
-  of successful integrated results with warnings and no session-start sync;
+- uniform scope-appropriate order for all three selection scopes: main menu
+  with no device selected (all discovered devices and users), selected device
+  (all its users), and selected user (only that `user@device`); discovery,
+  in-memory candidate, confirmed direct commit, optional out-of-Git action,
+  manual synchronization in the current scope, then reload of successful
+  integrated results. Main-menu and device scopes use mass warnings, the
+  selected-user scope uses targeted behavior, and no scope uses session-start
+  sync;
 - proof that discovery, cancelled prompts, and crashes before confirmation
   create no files, commits, `tmp/`, or `pending/` state;
 - immediate-confirmation user commit followed by optional key success, skip, or
@@ -297,15 +332,20 @@ At minimum, cover:
 - documentation and tests distinguishing the program's write-responsibility
   rules for its own edits from synchronization acceptance of manual valid
   commits without a responsibility recheck;
-- clean-tree enforcement, targeted success versus error with the previous HEAD,
-  candidate construction without advancing authoritative HEAD, validation before
-  every HEAD advance, fast-forward candidates, mass fetch/push warnings,
+- clean-tree enforcement, targeted success and pre-integration errors with the
+  previous HEAD, targeted post-integration push failure retaining and reloading
+  the validated local HEAD with a publication warning, candidate construction
+  without advancing authoritative HEAD before validation, validation before
+  every per-target HEAD advance, proof that advances are not deferred to a
+  single final update, fast-forward candidates, mass fetch/push warnings,
   divergence isolation for reviewed manual merge, and push/load only of the last
   valid cumulative HEAD without a global-convergence claim;
 - proof that an invalid candidate never advances, loads, or pushes HEAD, that
   the last valid cumulative HEAD is retained only with an explicit exclusion
-  warning, that targeted failure returns an error, and that other valid mass
-  candidates continue before a corrective pull;
+  warning, that targeted pre-integration failure returns an error and keeps the
+  previous HEAD, that targeted post-integration push failure follows the
+  publication-error policy, and that other valid mass candidates continue before
+  the approved corrective procedure;
 - entity-plus-descendant validation, cross-reference validation, and symlink
   refusal;
 - forward-only revert/restored-content commits, no history rewrite, and no
@@ -316,6 +356,16 @@ At minimum, cover:
 - real `receive-*` invocation with the branch binary installed on the target's
   default PATH, including non-interactive SSH shells (AGENTS.md §9).
 
+## Coherence decisions still requiring approval
+
+- deterministic or explicit integration order for mass targets;
+- restart presentation, reload, and warning recovery after an interrupted mass
+  synchronization with per-target HEAD advances;
+- the exact meaning of **synchronization required** after bootstrap and
+  interruptions;
+- bootstrap confirmation, permitted writes, and cancellation/crash behavior;
+- the manual corrective fetch/pull procedure for divergent or invalid targets.
+
 ## Phase details still requiring approval
 
 1. **Foundations:** HEAD reading implementation, clean-tree checks, lock-file
@@ -324,11 +374,11 @@ At minimum, cover:
 2. **Device/user format:** exact required and optional JSON fields.
 3. **Connections:** creation flow, key rotation, technical-field serialization,
    and display of actual SSH state versus committed configuration.
-4. **Synchronization:** scoped target selection, fetch authentication,
-   integration order, candidate refs/worktrees, validation before every HEAD
-   advance, last-valid-cumulative-HEAD behavior, divergence isolation, manual
-   merge UX, partial-warning aggregation, push-failure reporting, and bootstrap
-   behavior.
+4. **Synchronization:** fetch authentication, integration-order mechanics,
+   candidate refs/worktrees, validation diagnostics before every per-target
+   HEAD advance, manual merge UX, partial-warning aggregation, interrupted-sync
+   restart handling, and bootstrap mechanics. Selection scopes, per-target HEAD
+   advances, and targeted/mass push-failure policies are decided above.
 5. **Lifecycle/recovery:** program write-responsibility and confirmation flows,
    forward-only restoration runbooks, and out-of-Git offline/refusal
    reconciliation.
