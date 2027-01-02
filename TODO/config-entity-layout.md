@@ -26,9 +26,9 @@ authoritative configuration state**, for both additions and deletions.
 - “Newest” means Git integration order, not a timestamp.
 - A later integrated commit may recreate something deleted by an earlier
   commit. There are no tombstones or permanent deletion markers.
-- Before the first successful synchronization, the program may read the local
-  HEAD read-only but displays **synchronization required**. Discovery results
-  are not configuration.
+- After automatic bootstrap and before the first successful manual
+  synchronization, the program may read the local HEAD read-only but displays
+  **synchronization required**. Discovery results are not configuration.
 - After each successful targeted synchronization, the program reloads from the
   resulting HEAD. If a targeted push fails after integration, the operation
   returns a publication error; the validated local HEAD is retained and
@@ -41,6 +41,21 @@ authoritative configuration state**, for both additions and deletions.
 - An invalid candidate is reported and never integrated. The last valid HEAD is
   retained only with an explicit warning identifying the excluded candidate; it
   is not silently presented as that candidate's state.
+
+**`synchronization required` is a local action-needed indicator, not a
+convergence indicator.** It is active after automatic bootstrap before the
+first manual synchronization, after a new local commit has not yet been
+synchronized, after a detected interrupted synchronization, and after a targeted
+failure. A successful targeted synchronization or a completed mass
+synchronization clears it for the loaded HEAD. “Completed” means that the run
+finished, not that every target succeeded. A completed mass run with partial
+success therefore does not leave a global “incomplete” indicator. Warnings for
+individual failed, divergent, invalid, or unpublished targets remain associated
+with those targets until a successful retry or manual reconciliation. Warning
+persistence mechanics across restarts are phase details. If a crash destroys
+transient warning details, the conservative interrupted-synchronization warning
+applies instead; no durable warning journal is implied. No state claims global
+convergence.
 
 No `tmp/`, `pending/`, `operations/`, `suppressions/`, tombstone, distributed
 journal, or global acknowledgment collection is proposed.
@@ -63,6 +78,10 @@ Git edits or synchronization acceptance. These program rules include:
 - explicit enrollment and re-enrollment of declarations in the UI;
 - confirmation before destructive UI operations.
 
+Automatic bootstrap, defined below, is the sole exception to immediate
+confirmation before a persistent write. Every other program write follows these
+rules.
+
 **There is no Git-level proof of ownership, origin, enrollment, or intent.** A
 manually created commit that produces a valid tree is accepted even when it
 bypasses the program's write-responsibility rules. This permissiveness is
@@ -72,6 +91,37 @@ devices.
 Actions outside Git, such as installing an SSH key or provisioning a
 repository, remain separate operations requiring target-side authorization.
 Their real-world state must not be inferred from configuration commits.
+
+## Automatic bootstrap
+
+Automatic bootstrap is the sole exception to immediate confirmation and to the
+normal modification-workflow order. When no valid configuration repository
+exists and the destination is absent or contains only the program's own
+incomplete bootstrap artifacts, the program automatically initializes or resumes
+it with the **current device's information** and creates the initial commit when
+needed. No separate confirmation prompt is required.
+
+Bootstrap writes only the technical repository-initialization data and current
+device entity needed for that commit. It does not turn discovery results into
+configuration, enroll users or declarations, install SSH keys, provision user
+repositories, or synchronize.
+
+If initialization is interrupted before the initial commit, the next launch
+automatically resumes only the incomplete current-device bootstrap. It must
+never overwrite a valid existing repository or merge uncommitted external edits.
+Unrecognized pre-existing content is left untouched and requires manual
+reconciliation. Recognition and cleanup of the program's own incomplete
+artifacts are phase details.
+
+Bootstrap creates a commit only when the current device identifier and metadata
+produce a valid newest tree with no dangling references. Invalid data stops
+automatic initialization or resume with a diagnostic and requires manual
+correction; identifiers are never silently normalized. Exact optional-field
+serialization, including `default_user`, remains a phase detail.
+
+After the initial commit, the program may read the local HEAD read-only and
+displays **synchronization required**. Bootstrap never runs synchronization
+automatically, including when it resumes after a crash.
 
 ## Reviewed target layout
 
@@ -143,6 +193,8 @@ they are not silently normalized.
 
 ## Immediate-confirmation workflows
 
+These workflows apply after the automatic bootstrap exception defined above.
+
 ### Add a user
 
 1. Discovery proposes a candidate read-only and keeps it only in memory.
@@ -192,8 +244,8 @@ behavior, even when discovery yields only one target. The selected-user scope
 uses targeted behavior and is valid alone. The order is read-only discovery, an
 in-memory candidate, a confirmed direct commit, an optional target-authorized
 out-of-Git action, then manual synchronization. Synchronization follows the
-commit rather than preceding it. Initial repository creation is the bootstrap
-exception.
+commit rather than preceding it. Automatic bootstrap is the sole exception to
+this order and to immediate confirmation; it never synchronizes.
 
 Synchronization applies Git rather than making a new editing-authorization
 decision: it does not recheck the program's write-responsibility rules. Those
@@ -208,15 +260,18 @@ rules govern only modifications made by the program itself.
 3. Fetch targets independently. A targeted fetch failure returns an error and
    keeps the previous HEAD. A mass fetch failure records a warning and continues
    with the other targets.
-4. For each fetched target in the chosen order, build a candidate cumulative
-   tree from the last valid HEAD without advancing the authoritative HEAD, using
-   a temporary ref, index, or worktree. Fast-forward the candidate when
-   possible. For mass synchronization, isolate a divergent target with a
-   warning, leave HEAD at the last valid commit, and do not integrate or push
-   that target until a reviewed manual merge is made and the target is
-   restarted. Continue other mass targets. A targeted divergence returns an
-   error and keeps the previous HEAD. Do not automatically rebase and never
-   force-push.
+4. For mass synchronization, coalesce duplicate discoveries of the same device
+   SSH host public key and user identifier, then sort targets by that key and
+   user identifier. The same deduplicated target set always produces the same
+   order. For each fetched target in that order, or for the single targeted
+   target, build a candidate cumulative tree from the last valid HEAD without
+   advancing the authoritative HEAD, using a temporary ref, index, or worktree.
+   Fast-forward the candidate when possible. For mass synchronization, isolate
+   a divergent target with a warning, leave HEAD at the last valid commit, and
+   do not integrate or push that target until the corrective runbook below is
+   completed and the target is restarted. Continue other mass targets. A
+   targeted divergence returns an error and keeps the previous HEAD. Do not
+   automatically rebase and never force-push.
 5. Validate the candidate **before advancing HEAD**: identifiers, each entity
    directory with all descendants, and references between entities at
    configuration-root level. A target counts as successfully integrated only
@@ -242,17 +297,53 @@ rules govern only modifications made by the program itself.
    Mass synchronization reloads with warnings for fetch, divergence, validation,
    and push failures, and never claims global convergence.
 
-Each valid target therefore advances HEAD independently. An interrupted mass
-synchronization can leave a valid cumulative prefix; its restart presentation
-and warning recovery still require explicit approval.
+### Interrupted synchronization
+
+Each valid target advances HEAD independently, so an interrupted mass run can
+leave a valid cumulative prefix. On restart after a detected interruption, when
+clean-tree and newest-tree validation checks pass, reload the current local HEAD
+without rollback and display a conservative **synchronization interrupted; local
+state valid, convergence not guaranteed** warning. Require a later manual
+synchronization run to finish before clearing that interruption warning; a new
+interruption keeps it active. The status rules above determine when
+**synchronization required** clears, and per-target warnings remain associated
+with their targets.
+
+Do not resume synchronization automatically or claim to reconstruct the exact
+targets and warnings lost by the crash. Transient warning details may be
+unavailable. If clean-tree or newest-tree validation fails, do not load the
+candidate; report the error and require manual reconciliation.
+
+### Corrective runbook
 
 An invalid candidate never advances HEAD and is never loaded or pushed. The
 last valid HEAD is retained only with an explicit warning identifying the
-excluded target; it is not represented as that target's newest state. The
-affected target may receive a corrective fetch/pull. The exact manual
-corrective procedure still requires approval and must not introduce automatic
-rebase or force-push. During mass synchronization, other valid candidates
-continue from the last valid cumulative HEAD.
+excluded target; it is not represented as that target's newest state. During
+mass synchronization, other valid candidates continue from the last valid
+cumulative HEAD.
+
+For a divergent or invalid target, the program does not run an automatic
+corrective pull. The documented manual runbook is:
+
+1. Keep the target isolated and retain the last valid HEAD; do not push the
+   target.
+2. Fetch the target read-only and inspect its actual ref, tree, and history.
+3. For an invalid tree, create a forward-only fix commit correcting identifiers,
+   entities, references, or symlinks, or reverting content. For divergence,
+   create a reviewed merge commit whose first parent is the last valid
+   cumulative HEAD and whose other parent is the fetched target head; resolve
+   content manually. Any content fix may be included in that merge or in a later
+   forward-only commit. The resulting head must descend from the last valid
+   cumulative HEAD so normal fast-forward integration remains possible.
+4. Validate the complete newest candidate tree, including every entity, all
+   descendants, and cross-references. Validation applies to the newest tree;
+   earlier commits remain history for audit.
+5. Restart synchronization for the corrected target. The normal validation,
+   per-target HEAD advance, and non-force push rules apply.
+
+Never use reset, automatic rebase, force-push, or an automatic corrective pull.
+This runbook guides recovery without adding Git acceptance conditions: any
+manual commit producing a valid newest tree remains accepted.
 
 ## Validation and recovery
 
@@ -262,6 +353,8 @@ continue from the last valid cumulative HEAD.
   invalid and block affected writes.
 - Require a clean working tree and index for authoritative reading and
   synchronization; uncommitted external edits are not merged into HEAD.
+  Automatic bootstrap never overrides this protection for a valid existing
+  repository.
 - Recovery is **forward-only**: create a revert commit, or read historical
   content through current path helpers and create a new commit. Never reset
   history or check out an older commit as current.
@@ -281,9 +374,20 @@ continue from the last valid cumulative HEAD.
 - Later commits can recreate deleted data; deletion is not permanent.
 - Any local user can alter any valid configuration tree; ownership and
   enrollment are not security boundaries.
-- Program workflows require manual synchronization. Targeted synchronization is
-  valid alone; mass synchronization loads partial results with warnings, and
-  divergent targets are isolated for reviewed manual merges.
+- Program workflows require manual synchronization. The current selection
+  determines the scope; mass synchronization loads partial results with
+  warnings, and divergent targets are isolated for reviewed manual merges.
+- Stable target ordering makes concurrent integration deterministic, but a
+  later independent target can still become divergent and require a manual
+  merge.
+- Per-target HEAD advances can leave a valid cumulative prefix after a crash.
+  Without a durable warning journal, exact interruption details are not
+  guaranteed; a conservative warning is used instead.
+- A completed partial mass run clears the local action-needed indicator for the
+  loaded HEAD while per-target warnings remain. This is not global convergence.
+- Automatic bootstrap and crash resume write without separate confirmation.
+  This exception is accepted, but bootstrap never synchronizes or overwrites a
+  valid existing repository.
 - Out-of-Git actions can diverge from configuration and need manual
   reconciliation.
 - Recursive paths still introduce deep trees, many files, recursive scans, and
@@ -296,16 +400,19 @@ These costs are accepted in exchange for a small Git-native state model.
 No phase starts without approval of its detailed specification.
 
 1. **Foundations:** HEAD-based loading, clean-tree checks, strict identifiers,
-   atomic writes, fail-fast locks, manual stale-lock procedure, and validation.
+   atomic writes, fail-fast locks, manual stale-lock procedure, validation, and
+   repository initialization/resume mechanics.
 2. **Device and user format:** `_.json`, path-derived names, removal of `name`
-   and all temporary-overlay behavior.
+   and all temporary-overlay behavior, and the current-device initial bootstrap
+   commit.
 3. **Connections:** `to/`/`from/` paths, path-derived endpoints, technical-field
    distribution, and optional out-of-Git key workflows.
-4. **Manual synchronization:** scoped targets, independent fetch, fast-forward,
-   divergence isolation, validation, non-force push, partial warnings, and HEAD
-   reload.
-5. **Program lifecycle and recovery:** immediate-confirmation workflows,
-   write-responsibility rules, forward-only recovery, and manual runbooks.
+4. **Manual synchronization:** scoped targets, stable ordering, independent
+   fetch, fast-forward, divergence isolation, validation, non-force push,
+   partial warnings, interruption recovery, and HEAD reload.
+5. **Program lifecycle and recovery:** post-bootstrap immediate-confirmation
+   workflows, write-responsibility rules, forward-only recovery, and manual
+   runbooks.
 
 Documentation and tests accompany every phase. The PR implementing this TODO
 must delete this entry as required by `TODO/README.md`.
@@ -323,10 +430,24 @@ At minimum, cover:
   integrated results. Main-menu and device scopes use mass warnings, the
   selected-user scope uses targeted behavior, and no scope uses session-start
   sync;
-- proof that discovery, cancelled prompts, and crashes before confirmation
-  create no files, commits, `tmp/`, or `pending/` state;
+- stable mass-target ordering by device SSH host public key and then user
+  identifier, with duplicate discoveries coalesced, identical deduplicated target
+  sets producing identical orders, and deterministic divergence outcomes;
+- proof that post-bootstrap discovery, cancelled prompts, and crashes before
+  confirmation create no files, commits, `tmp/`, or `pending/` state;
 - immediate-confirmation user commit followed by optional key success, skip, or
   failure without removing the user;
+- automatic initial bootstrap and crash resume writing only current-device
+  initialization data and the initial commit, without separate confirmation,
+  discovery enrollment, key installation, user-repository provisioning, or
+  synchronization; proof that invalid current-device data or dangling references
+  stop with a diagnostic and no invalid commit, that valid repositories and
+  uncommitted external edits are never overwritten, and that unrecognized
+  content requires manual reconciliation;
+- **synchronization required** transitions after bootstrap, a new local commit,
+  interruption, and targeted failure, and its clearing after targeted success or
+  a completed mass run for the loaded HEAD; proof that a completed partial mass
+  run is not marked globally incomplete and per-target warnings remain;
 - acceptance of a valid commit authored by any local user, alongside rejection
   of invalid identifiers and structurally invalid trees;
 - documentation and tests distinguishing the program's write-responsibility
@@ -340,12 +461,19 @@ At minimum, cover:
   single final update, fast-forward candidates, mass fetch/push warnings,
   divergence isolation for reviewed manual merge, and push/load only of the last
   valid cumulative HEAD without a global-convergence claim;
+- interrupted mass recovery reloading the current valid local HEAD with a
+  conservative warning, without rollback, automatic synchronization, or claims
+  to reconstruct lost warning details; dirty or invalid trees block loading and
+  require manual reconciliation;
 - proof that an invalid candidate never advances, loads, or pushes HEAD, that
   the last valid cumulative HEAD is retained only with an explicit exclusion
   warning, that targeted pre-integration failure returns an error and keeps the
   previous HEAD, that targeted post-integration push failure follows the
-  publication-error policy, and that other valid mass candidates continue before
-  the approved corrective procedure;
+  publication-error policy, and that other valid mass candidates continue;
+- the corrective runbook: read-only fetch, forward-only fix or reviewed merge
+  descending from the last valid cumulative HEAD, complete newest-tree
+  validation, corrected-target restart, and non-force push, with no automatic
+  corrective pull, reset, rebase, or force-push;
 - entity-plus-descendant validation, cross-reference validation, and symlink
   refusal;
 - forward-only revert/restored-content commits, no history rewrite, and no
@@ -356,32 +484,25 @@ At minimum, cover:
 - real `receive-*` invocation with the branch binary installed on the target's
   default PATH, including non-interactive SSH shells (AGENTS.md §9).
 
-## Coherence decisions still requiring approval
-
-- deterministic or explicit integration order for mass targets;
-- restart presentation, reload, and warning recovery after an interrupted mass
-  synchronization with per-target HEAD advances;
-- the exact meaning of **synchronization required** after bootstrap and
-  interruptions;
-- bootstrap confirmation, permitted writes, and cancellation/crash behavior;
-- the manual corrective fetch/pull procedure for divergent or invalid targets.
-
 ## Phase details still requiring approval
 
 1. **Foundations:** HEAD reading implementation, clean-tree checks, lock-file
-   locations, manual stale-lock cleanup, atomic-write durability, and validation
-   diagnostics.
-2. **Device/user format:** exact required and optional JSON fields.
+   locations, manual stale-lock cleanup, atomic-write durability, validation
+   diagnostics, and incomplete-bootstrap artifact recognition.
+2. **Device/user format:** exact required and optional JSON fields, including
+   the current-device initial bootstrap commit.
 3. **Connections:** creation flow, key rotation, technical-field serialization,
    and display of actual SSH state versus committed configuration.
-4. **Synchronization:** fetch authentication, integration-order mechanics,
+4. **Synchronization:** fetch authentication, stable-sort implementation,
    candidate refs/worktrees, validation diagnostics before every per-target
-   HEAD advance, manual merge UX, partial-warning aggregation, interrupted-sync
-   restart handling, and bootstrap mechanics. Selection scopes, per-target HEAD
-   advances, and targeted/mass push-failure policies are decided above.
-5. **Lifecycle/recovery:** program write-responsibility and confirmation flows,
-   forward-only restoration runbooks, and out-of-Git offline/refusal
-   reconciliation.
+   HEAD advance, manual merge UX, warning aggregation and persistence,
+   interruption detection and presentation, and publication-retry mechanics.
+   Selection scopes, stable ordering policy, per-target HEAD advances,
+   interruption policy, and targeted/mass push-failure policies are decided
+   above.
+5. **Lifecycle/recovery:** post-bootstrap confirmation flows, automatic
+   bootstrap UX and logging, forward-only restoration and corrective-runbook UX,
+   and out-of-Git offline/refusal reconciliation.
 6. **Every future collection:** schema, program enrollment rules, lifecycle,
    and tests. Repository rename policy remains in `TODO/user-repositories.md`.
 
