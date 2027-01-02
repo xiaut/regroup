@@ -1,10 +1,10 @@
-# Extensible recursive configuration layout — Git-minimal draft specification
+# Commit-authoritative recursive configuration — minimal draft specification
 
 ## Status — final review; implementation not authorized
 
-This entry records an item-by-item design review and a subsequent simplification
-decision. The decisions below are submitted for explicit approval as the **base
-specification**. They are not yet authorization to implement.
+This entry records the reviewed base specification after successive
+simplification decisions. It is submitted for explicit approval and is **not**
+implementation authorization.
 
 Phase-specific details listed near the end must also be approved before the
 corresponding implementation phase starts (AGENTS.md §3).
@@ -14,42 +14,51 @@ The project default remains **no backward compatibility**
 proposed.
 
 With the developer's explicit authorization, `TODO/user-repositories.md` is
-updated in the same PR to align its declaration layout and enrollment model
-with this entry. Its repository-synchronization policies remain a separate
-draft.
+updated in the same PR to use the same commit-authoritative model. Its
+repository-synchronization policies remain a separate draft.
 
-## Goal and simplification decision
+## Authoritative state
 
-Make the on-disk configuration recursively extensible, reduce shared JSON
-files that independent components might edit concurrently, and avoid
-duplicating information already represented by paths.
+The **newest integrated commit on the synchronized branch is the sole
+authoritative configuration state**, for both additions and deletions.
 
-The reviewed convention is:
+- “Newest” means Git integration order, not a timestamp.
+- A later integrated commit may recreate something deleted by an earlier
+  commit. There are no tombstones or permanent deletion markers.
+- Before synchronization, the program may read the local HEAD read-only but
+  displays **synchronization required**. Discovery results are not
+  configuration.
+- After a successful manual synchronization, the program reloads exclusively
+  from the resulting HEAD. Additions are present and deletions are absent.
+- An invalid newest commit is reported as invalid; the program does not
+  silently fall back to an older commit.
 
-- an **entity** is a directory named after its identifier;
-- its cohesive metadata lives in `_.json` inside that directory;
-- each **collection** is a subdirectory;
-- every collection item is an entity directory with its own `_.json`, including
-  leaves that may later gain subcollections;
-- independently mutable items do not share a JSON file;
-- device and user names are derived from paths, not duplicated in `name`
-  fields;
-- connection endpoints and direction are derived from paths, not duplicated in
-  connection JSON.
+No `tmp/`, `pending/`, `operations/`, `suppressions/`, tombstone, distributed
+journal, or global acknowledgment collection is proposed.
 
-The model is deliberately **Git-minimal**:
+## Any valid local commit, UI conventions only
 
-- no `operations/` journal, `suppressions/` collection, tombstone collection,
-  distributed acknowledgment protocol, or global cleanup protocol is proposed;
-- Git history is the audit trail and the source for manual restoration;
-- collection scans may propose items read-only, but every declaration or
-  re-enrollment write requires an explicit, confirmed user operation;
-- remote mutations are best-effort. Offline targets, refusals, and partial
-  cascades require visible manual reconciliation rather than a distributed
-  transaction.
+Any local user may author a commit touching any device, user, connection, or
+declaration tree. Synchronization propagates it without remote re-approval.
+The newest integrated tree must still pass structural and identifier
+validation.
 
-This trades automatic discovery writes and global offline guarantees for a
-smaller and easier-to-audit design.
+**There is no Git-level proof of ownership, origin, enrollment, or intent.**
+The following are application workflow conventions, not Git invariants:
+
+- immediate confirmation before a persistent write;
+- immutable user names in the UI;
+- immutable connection endpoints and direction in the UI;
+- explicit enrollment and re-enrollment of declarations in the UI;
+- confirmation before destructive UI operations.
+
+A manually created commit that produces a valid tree is accepted even if it
+bypasses those UI workflows. This permissiveness is intentional and means the
+model is not a security boundary between users or devices.
+
+Actions outside Git, such as installing an SSH key or provisioning a
+repository, remain separate operations requiring target-side authorization.
+Their real-world state must not be inferred from configuration commits.
 
 ## Reviewed target layout
 
@@ -77,10 +86,6 @@ devices/
 `repositories/` illustrates the convention only. Implementing user repository
 synchronization is not part of this entry.
 
-The temporary overlay mirrors ordinary device configuration under
-`~/.regroup-config/tmp/`. It contains no authoritative operation journal or
-suppression state.
-
 ### Changes from the current layout
 
 | Concern | Current path | Reviewed direction |
@@ -92,42 +97,25 @@ suppression state.
 
 ## Metadata rules
 
-### Device and user entities
-
-- A device `_.json` retains its technical device data, including the SSH host
-  public key, signing public key, port information, and optional
-  `default_user`. It has **no `name` field**. The SSH host public key remains
-  the stable device identity; the path supplies the mutable display name.
-- A user `_.json` retains data such as `first_seen`. It has **no `name`
-  field**. The path supplies the user name, and user names are immutable as
-  described below.
-- Future entity schemas must not reintroduce information already supplied by
-  their path without an explicit reason.
-
-### Connection entities
-
-A connection retains **one authoritative copy on each involved device**. On
-the source device it is beneath the source user's `connections/to/`; on the
-target device it is beneath the target user's `connections/from/`.
-
-| Copy | Path-derived information | Technical JSON fields |
-|---|---|---|
-| Outgoing, on source device | Local source user/device, `to` direction, remote target user/device | `public_key`, `created_at`, `private_key_path` |
-| Incoming, on target device | Local target user/device, `from` direction, remote source user/device | `public_key`, `created_at` |
-
-The ancestor device/user directories identify the local endpoint, `to/` or
-`from/` identifies direction, and the remote directory identifies the other
-endpoint. **No endpoint or direction is repeated in either JSON copy.**
-
-`public_key` and `created_at` are intentionally present in both copies.
-`private_key_path` is source-local and is not copied to the target device.
-Exact required/optional serialization and key-rotation adaptation are
-connection-phase details.
+- A device `_.json` retains technical device data, including SSH host and
+  signing public keys, port information, and optional `default_user`, but no
+  `name`. The SSH host public key remains the stable device identity; the path
+  supplies the display name.
+- A user `_.json` retains data such as `first_seen`, but no `name`. The path
+  supplies the user name.
+- An outgoing connection on the source device stores `public_key`,
+  `created_at`, and `private_key_path`.
+- An incoming connection on the target device stores `public_key` and
+  `created_at`, but not `private_key_path`.
+- Connection endpoints and direction come only from ancestor directories,
+  `to/` or `from/`, and the remote `<user>@<host>` directory. They are not
+  repeated in JSON.
+- Future schemas must not duplicate information already supplied by paths
+  without an explicit reason.
 
 ## Identifier rules
 
-The reviewed syntax for device, user, repository, and other collection-item
-identifiers is:
+Device, user, repository, and other collection-item identifiers use:
 
 - length **1 to 63 characters**;
 - first and last character: an ASCII lowercase letter (`a`–`z`) or digit;
@@ -135,194 +123,116 @@ identifiers is:
 - no uppercase, dots, accents, whitespace, slashes, `@`, or other Unicode
   characters.
 
-Consequences:
+A connection remote directory contains exactly one `@`, separating two valid
+identifiers in `<user>@<host>` form. `to` and `from` are reserved only as
+direction collection names. Invalid identifiers make the newest tree invalid;
+they are not silently normalized.
 
-- there is no case folding or Unicode normalization to define: such input is
-  rejected rather than silently changed;
-- `.` and `..` are impossible, as is a literal `_.json` identifier;
-- a connection remote directory contains **exactly one `@`**, separating two
-  valid identifiers in `<user>@<host>` form;
-- `to` and `from` are reserved only as direction collection names, not
-  globally forbidden identifiers;
-- old names that do not satisfy these rules are not accepted through a
-  compatibility path.
+## Immediate-confirmation workflows
 
-## Ownership, authorization, and concurrency
+### Add a user
 
-### Normal writes versus lifecycle exceptions
+1. Discovery proposes a candidate read-only and keeps it only in memory.
+2. The UI asks for immediate confirmation before any persistent write.
+3. **Confirm:** create the user commit directly. **Cancel, refuse, or crash
+   during the prompt:** write nothing.
+4. Optionally install an SSH key afterward as a separate out-of-Git operation
+   with target-side authorization. Skipping or failing that operation does not
+   remove the committed user.
+5. Once all devices have been found, run manual synchronization and reload HEAD
+   only after complete success.
 
-| Operation | Reviewed authorization |
-|---|---|
-| Modify device settings such as `port` and `default_user` | Any user **local to that device** |
-| Rename or delete a device and its local cascade | Any user **local to that device**, after explicit confirmation |
-| Normal writes to a user's metadata and collections | Only that user on that device |
-| Delete an individual user and its local cascade | Any user **local to that device**, after explicit confirmation |
-| Write a connection copy | Only the local member on the device holding that copy |
-| Request remote deletion | The owner of either copy may ask; the remote owner must explicitly confirm when reachable |
-| Write another device's tree directly | Never; a remote operation must run as the authorized local owner |
+An unconfirmed candidate disappears on restart and must be rediscovered. No
+pending directory or staging branch is needed. Configuration state and actual
+SSH-key state are displayed as different kinds of information.
 
-**Security consequence accepted during review:** any local user can delete all
-local data, either through an individual user cascade or through the whole
-machine cascade. This model is not a security boundary between local users for
-these destructive administrative operations. Interactive confirmation is
-mandatory.
+### Other UI conventions
 
-The initiator's confirmation authorizes only local steps. A remote owner must
-separately confirm a remote destructive step when that owner is reachable.
-There is no global approval matrix or persistent approval collection.
+- User rename is not offered: a different name means a new user and new
+  connections.
+- Connection endpoint or direction changes are delete-plus-create operations.
+- Device rename keeps the SSH host-key identity and commits the directory and
+  reference migration.
+- Declaration scans are read-only. Enrollment and re-enrollment require
+  explicit UI confirmation.
+- Manual commits may bypass all these conventions and are still accepted when
+  the resulting tree is valid.
 
-### Locking and atomicity
+## Manual synchronization
 
-- File replacement must be atomic so readers never see a half-written JSON
-  file.
-- If a file lock or Git lock is already held, the operation **fails
-  immediately with an explicit error**. It does not wait, retry silently, or
-  overwrite the current writer.
-- The same rule applies to a stale lock left by a crash. Automatic timeout-based
-  lock breaking is forbidden. A documented manual inspection and cleanup
-  procedure is required.
-- Independent files reduce shared-file conflicts, but do not eliminate Git
-  conflicts, semantic conflicts, or the need for manual reconciliation.
+After bootstrap, every modification workflow uses the same order: read-only
+discovery with all devices found, an in-memory candidate, a confirmed direct
+commit, an optional target-authorized out-of-Git action, then manual
+synchronization. Synchronization follows the commit rather than preceding it.
+Initial repository creation is the bootstrap exception.
 
-## Git-minimal lifecycle rules
+1. Refuse synchronization with uncommitted working-tree or index changes.
+   Configuration changes must already have been committed through an explicit
+   operation.
+2. Fetch all discovered devices.
+3. Fast-forward when possible. If histories diverged, stop before pushing and
+   require a reviewed manual merge commit, then restart synchronization. Do not
+   automatically rebase and never force-push.
+4. Validate the newest integrated tree: identifiers, each entity directory with
+   all descendants, and references between entities at configuration-root
+   level.
+5. Push the resulting HEAD without force to every discovered device. If any
+   target fails, mark synchronization **incomplete** and do not claim global
+   convergence.
+6. Only after complete success, reload configuration exclusively from HEAD.
 
-### Rename
+If the newest tree is invalid, block writes and push, report precise errors,
+and allow a later fetch/pull carrying a corrective commit. Never hide the
+invalid newest state by silently selecting an older one.
 
-- **Device:** renaming preserves the same device identity because the SSH host
-  key is unchanged. Commit the local directory move and make a best-effort
-  request to migrate every affected remote connection path and remaining
-  reference. Connection `public_key` and `created_at` are preserved. Offline or
-  refused remote migrations require forward-only manual reconciliation using
-  actual trees and Git history.
-- **User:** names are immutable. A different name means a new user and new
-  connections; `first_seen` and old connections are not migrated.
-- **Connection:** endpoints and direction are immutable. Changing them means
-  deleting the old connection and creating a new one. The automatic path
-  migration caused by an approved device rename is the explicit exception.
+## Validation and recovery
 
-### Delete
+- Validate each entity directory together with all descendants, then references
+  between entities. Independent JSON parsing alone is insufficient.
+- Never follow symbolic links in the configuration repository. Treat them as
+  invalid and block affected writes.
+- Require a clean working tree and index for authoritative reading and
+  synchronization; uncommitted external edits are not merged into HEAD.
+- Recovery is **forward-only**: create a revert commit, or read historical
+  content through current path helpers and create a new commit. Never reset
+  history or check out an older commit as current.
+- UI restoration and re-enrollment confirmations are conventions only.
+  Manually created valid forward-only commits are accepted for all content;
+  newest-tree validation and the legacy-path prohibition remain mandatory.
+  Declarations use the UI re-enrollment convention, but manual valid commits
+  are accepted too.
+- Pre-layout history is audit-only unless explicitly transformed into the
+  current layout. Never restore unsupported legacy paths verbatim.
+- Offline or refused out-of-Git requests have no guaranteed durable request
+  record. After restart, a manual runbook compares actual trees and Git history.
 
-- Ordinary local data is deleted from **both `git/` and `tmp/`** and the local
-  deletion is committed, preventing a stale temporary copy from resurrecting it.
-- **Connection:** the owner of either copy may request global deletion. The
-  initiator deletes the local copy after confirmation. Each remote owner must
-  explicitly confirm before their copy is deleted. Offline or refused remote
-  deletion leaves a visible partial state for manual reconciliation.
-- **Device:** deletion cascades through the local device tree, its users and
-  collections, related SSH state, and remaining local references. Remote
-  connection copies and references are handled by best-effort requests with
-  the same remote-confirmation rule.
-- **User:** deletion cascades through the local user tree and collections. Any
-  `default_user` reference to the deleted user is removed; existing
-  implicit-default display rules remain unchanged. Remote copies are handled
-  by best-effort requests.
-- **Declarations:** deleting a declaration does not delete underlying user data
-  and creates no suppression marker. A later explicit, confirmed enrollment or
-  re-enrollment may recreate it; Git history shows the earlier declaration.
-- Every local destructive operation requires explicit confirmation. Every
-  remote destructive step requires the remote owner's explicit confirmation
-  when reachable. No global completion or cleanup guarantee is provided.
+## Trade-offs accepted
 
-### Partial failure and refusal
+- Later commits can recreate deleted data; deletion is not permanent.
+- Any local user can alter any valid configuration tree; ownership and
+  enrollment are not security boundaries.
+- Manual synchronization is mandatory, and divergent histories stop for review.
+- Out-of-Git actions can diverge from configuration and need manual
+  reconciliation.
+- Recursive paths still introduce deep trees, many files, recursive scans, and
+  rename cascades.
 
-- A failed or refused remote step leaves the actual partial state visible and
-  requires manual reconciliation. Local logs and Git history record changes
-  that were committed; no separate operation history is added. An unattempted
-  or refused request may leave no commit or durable request record, so after a
-  restart the manual runbook compares actual trees and Git history without
-  guaranteeing that the requested target or outcome survives.
-- Automatic distributed rollback, automatic retry journals, and timeout-based
-  cleanup are not proposed.
-- If the partial state violates tree invariants, the invalid-tree policy below
-  applies.
-
-### Forward-only Git recovery
-
-- The newest commit on the synchronized branch selects the candidate current
-  Git state, subject to validation. An invalid newest commit is quarantined,
-  not accepted as valid merely because it is newest. Temporary-overlay rules
-  remain separate.
-- Recovery always moves **forward with a new commit**: use `git revert`, or
-  read historical content and write it through the current path helpers before
-  committing it. Never reset history or check out an older commit as the
-  current state.
-- Every restoration is an explicit, confirmed operation. Declarations are
-  restored only through confirmed re-enrollment and its new commit, never by
-  bypassing that flow with a direct checkout.
-- Non-declaration content must be written in the reviewed layout and validated.
-  Pre-layout history is audit-only unless its content is explicitly transformed
-  into the current layout; verbatim restoration of unsupported legacy paths is
-  forbidden.
-- Git history is not an active coordination service: it does not guarantee
-  that an offline pair has seen a deletion or will not make a new explicit
-  write.
-
-## Proxy, validation, synchronization, and quarantine
-
-- For ordinary configuration, preserve per-file `git/ ∪ (tmp/ − git/)` reads
-  with `git/` winning. Group the selected files by **entity directory** and
-  validate each entity together with all its descendants; then validate
-  references between entities at configuration-root level.
-- This entity boundary detects directory-level hybrids that independent JSON
-  validation would miss. A hybrid that violates invariants follows the
-  quarantine policy below.
-- Ordinary deletion on the initiating machine removes the selected data from
-  both layers and commits the deletion.
-- After every pull on every replica, diff the pre/post Git trees. For paths
-  deleted by the pull, remove matching `tmp/` entity directories only when the
-  entity identity also matches, then validate again. If identity or intent is
-  ambiguous, fail and require manual reconciliation rather than deleting
-  blindly. This also applies to revert and restoration commits.
-- For an invalid tree, continue reading valid entities and report precise
-  errors, but block local writes, cascades, enrollment, and push.
-- Allow `fetch`/`pull` so a corrective change can arrive; block `push` so the
-  invalid state is not propagated. Validate again after every pull.
-- If a pull produces or receives an invalid tree, keep it in **logical
-  quarantine** for diagnosis and allow a later pull to deliver a fix. Do not
-  automatically roll back, repair, or delete it. Quarantine is a state, not a
-  requirement to move files into another directory.
-- A clean Git merge that violates entity or reference invariants is invalid in
-  exactly the same way as malformed JSON or an orphan collection.
-- Never follow symbolic links in `git/` or `tmp/`. Treat them as invalid and
-  block affected writes with an explicit warning.
-- Legacy device, user, and connection paths are not read as compatibility
-  paths.
-
-## Trade-offs acknowledged during review
-
-- **Sibling file plus directory** (`devices/my-computer.json` and
-  `devices/my-computer/`) was rejected because of file/directory collisions.
-- **Aggregating a user's collections in one JSON file** was rejected because
-  independent components could rewrite the same file concurrently.
-- **Duplicating connection endpoints in JSON** was rejected because the path
-  already supplies them and two sources could contradict each other.
-- **Hybrid leaf files** were rejected in favor of one uniform entity convention.
-- The Git-minimal decision intentionally gives up automatic declaration writes,
-  durable automatic-discovery opt-outs, distributed acknowledgments, and global
-  offline deletion guarantees. Explicit enrollment, Git history, and manual
-  reconciliation replace them.
-- Remaining costs include deeper paths, more files, recursive scans,
-  mutable-path rename cascades, and best-effort distributed lifecycle
-  operations. The model mitigates these costs; it does not eliminate them.
+These costs are accepted in exchange for a small Git-native state model.
 
 ## Phased implementation order
 
 No phase starts without approval of its detailed specification.
 
-1. **Foundations:** centralized path helpers, strict identifiers, atomic file
-   replacement, fail-fast file/Git locks, manual stale-lock procedure, entity
-   validation, and cross-reference validation.
-2. **Device and user format:** `_.json`, path-derived names, removal of `name`,
-   proxy discovery, and tests.
-3. **Connections:** `to/`/`from/` paths, path-derived endpoints and direction,
-   reviewed technical-field distribution, ownership, and receive-side call
-   sites.
-4. **Proxy and synchronization:** entity-boundary validation, two-layer
-   deletion, invalid-tree write/push blocking, corrective pulls, logical
-   quarantine, and symlink refusal.
-5. **Git-minimal lifecycle:** device-rename migration, immutable
-   user/connection rules, local cascades, best-effort remote requests,
-   explicit enrollment, Git-history recovery, and manual reconciliation.
+1. **Foundations:** HEAD-based loading, clean-tree checks, strict identifiers,
+   atomic writes, fail-fast locks, manual stale-lock procedure, and validation.
+2. **Device and user format:** `_.json`, path-derived names, removal of `name`
+   and all temporary-overlay behavior.
+3. **Connections:** `to/`/`from/` paths, path-derived endpoints, technical-field
+   distribution, and optional out-of-Git key workflows.
+4. **Manual synchronization:** fetch, fast-forward, divergence stop, validation,
+   non-force push, incomplete status, and HEAD reload.
+5. **UI lifecycle and recovery:** immediate-confirmation workflows, UI
+   conventions, forward-only recovery, and manual runbooks.
 
 Documentation and tests accompany every phase. The PR implementing this TODO
 must delete this entry as required by `TODO/README.md`.
@@ -331,83 +241,65 @@ must delete this entry as required by `TODO/README.md`.
 
 At minimum, cover:
 
-- identifier boundaries: empty names, 1 and 63 characters, 64 characters,
-  invalid first/last characters, uppercase, dots, accents, whitespace, slashes,
-  `@`, and every allowed middle character;
-- exactly-one-`@` parsing for connection remote directories and rejection of
-  ambiguous or invalid endpoints;
-- device/user round trips without `name`, with identity and display name derived
-  from their respective stable key and path;
-- outgoing/incoming connection round trips with endpoints and direction derived
-  solely from paths, and proof that `private_key_path` is absent on the target;
-- every ownership and lifecycle-authorization rule, including the accepted
-  ability of any local user to perform destructive local cascades;
-- atomic replacement, immediate failure on file/Git locks, and manual recovery
-  from stale locks after a crash;
-- device-rename migration, immutable user/connection behavior, and the explicit
-  device-rename exception;
-- local and best-effort remote deletion, offline targets, remote refusal, and
-  visible manual reconciliation without automatic rollback; after restart, the
-  runbook uses actual trees and Git history without guaranteed request records;
-- deletion from both layers on the initiator and diff-guided `tmp/` purging
-  after pull on a second replica, including identity-conflict fallback to
-  manual reconciliation and proof that deleted data does not resurrect;
-- entity-directory merge validation with descendants, cross-reference
-  validation, and directory-level hybrids that independent JSON checks miss;
-- explicit declaration enrollment and re-enrollment, with proof that scans and
-  read-only startup never write declarations;
-- forward-only recovery through revert or restored-content commits, newest-commit
-  validation, no history rewrite, declaration restoration only through
-  re-enrollment, and rejection of verbatim unsupported legacy paths;
-- malformed JSON, missing parents, orphan collections, invalid directions,
-  stray files, and semantically invalid but textually clean Git merges;
-- corrective pull while invalid, push blocking, logical quarantine, and a later
-  corrective pull;
-- symbolic links to internal and external targets, with proof that none is
-  followed;
-- verification that legacy paths are not read;
+- newest-commit authority for additions, deletions, and later re-creation;
+- uniform workflow order: read-only discovery with all devices found, in-memory
+  candidate, confirmed direct commit, optional out-of-Git action, manual
+  synchronization, then HEAD reload, with no session-start synchronization;
+- proof that discovery, cancelled prompts, and crashes before confirmation
+  create no files, commits, `tmp/`, or `pending/` state;
+- immediate-confirmation user commit followed by optional key success, skip, or
+  failure without removing the user;
+- acceptance of a valid commit authored by any local user, alongside rejection
+  of invalid identifiers and structurally invalid trees;
+- documentation and tests distinguishing UI workflow conventions from manually
+  created valid commits;
+- clean-tree enforcement, fast-forward synchronization, divergence stop before
+  push, non-force failure marking synchronization incomplete, and HEAD reload
+  only after complete success;
+- invalid newest-commit reporting without fallback to an older commit, followed
+  by a corrective commit;
+- entity-plus-descendant validation, cross-reference validation, and symlink
+  refusal;
+- forward-only revert/restored-content commits, no history rewrite, and no
+  verbatim unsupported legacy restoration;
+- post-restart manual runbooks over actual trees and Git history without
+  guaranteed out-of-Git request records;
 - existing unit/integration workflows, formatting, and the full Rust test suite;
 - real `receive-*` invocation with the branch binary installed on the target's
   default PATH, including non-interactive SSH shells (AGENTS.md §9).
 
 ## Phase details still requiring approval
 
-These are phase gates, not permission to code with unresolved safety behavior:
+1. **Foundations:** HEAD reading implementation, clean-tree checks, lock-file
+   locations, manual stale-lock cleanup, atomic-write durability, and validation
+   diagnostics.
+2. **Device/user format:** exact required and optional JSON fields.
+3. **Connections:** creation flow, key rotation, technical-field serialization,
+   and display of actual SSH state versus committed configuration.
+4. **Synchronization:** discovery target set, fetch authentication, manual merge
+   UX, push-failure reporting, and bootstrap behavior.
+5. **Lifecycle/recovery:** UI confirmation flows, forward-only restoration
+   runbooks, and out-of-Git offline/refusal reconciliation.
+6. **Every future collection:** schema, UI enrollment conventions, lifecycle,
+   and tests. Repository rename policy remains in `TODO/user-repositories.md`.
 
-1. **Foundations:** lock-file locations, manual stale-lock inspection/cleanup,
-   atomic-write durability details, entity-boundary implementation, and
-   validation-error reporting.
-2. **Device/user format:** exact required and optional JSON fields and
-   validation diagnostics.
-3. **Connections:** creation/consent flow, key rotation, exact technical field
-   serialization, and best-effort remote-request user experience.
-4. **Proxy/synchronization:** quarantine user experience, recovery workflow,
-   pull-diff `tmp/` reconciliation and identity matching, and interaction
-   between validation and ordinary overlay purging.
-5. **Lifecycle:** best-effort remote-request protocol, offline/refusal reporting,
-   manual-reconciliation runbook without guaranteed request records,
-   forward-only restore and re-enrollment procedures, distributed device-rename
-   ordering, and SSH-state cleanup.
-6. **Every future collection:** its schema, explicit enrollment flow, ownership,
-   lifecycle, and tests. Repository rename policy remains a separate question in
-   `TODO/user-repositories.md`.
-
-Explicit approval of this reviewed base and of the phase-gate policy is required
-before implementation. Each phase must then receive approval of its detailed
+Explicit approval of this base and of the phase-gate policy is required before
+implementation. Each phase must then receive approval of its detailed
 specification (AGENTS.md §3).
 
 ## References
 
 - `TODO/README.md` — TODO handoff and implementation-PR deletion rule
-- `TODO/user-repositories.md` — aligned declaration layout and explicit enrollment
+- `TODO/user-repositories.md` — aligned declarations and target-first provisioning
 - `docs/contributing.md` — English documentation and compatibility policy
-- `docs/storage.md` — current ownership, proxy, and storage rules to update
+- `docs/storage.md` — current storage rules to replace
 - `src/config/mod.rs` — current device path helpers and constants
 - `src/config/device.rs` — current device JSON schema and persistence
 - `src/config/users.rs` — current user files and name handling
-- `src/config/connection.rs` — current connection ownership and persistence
-- `src/config/proxy.rs` — current `git/`/`tmp/` merge and delete behavior
-- `src/config/loading.rs` — current discovery and placeholder loading
+- `src/config/connection.rs` — current connection persistence
+- `src/config/proxy.rs` — temporary-overlay behavior to remove
+- `src/config/loading.rs` — current discovery and loading behavior
+- `src/git/` — current fetch, pull, push, and repository helpers
 - `src/cli/` and `src/interactive/state.rs` — affected command and UI call sites
 - AGENTS.md §3–§4 and §9 — specification approval, worktree/PR flow, and
   target-side testing

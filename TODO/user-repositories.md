@@ -13,11 +13,12 @@ Any exception or migration requires explicit developer approval; none is
 proposed here. When implementation is eventually approved and delivered, its
 PR must delete this TODO entry in the same branch (TODO/README.md).
 
-The declaration layout, identifier rules, explicit enrollment model, and
-Git-minimal lifecycle below follow `TODO/config-entity-layout.md`. The
-developer explicitly authorized updating this entry in PR #66 to remove
-contradictory guidance. No `operations/` journal or `suppressions/` collection
-is proposed. Repository-synchronization policies remain independent drafts.
+The declaration layout, identifiers, and commit-authoritative synchronization
+below follow `TODO/config-entity-layout.md`. Any local commit producing a valid
+tree is accepted; UI enrollment and lifecycle rules are conventions, not Git
+invariants. No `tmp/`, `pending/`, `operations/`, or `suppressions/` state is
+proposed. Out-of-Git provisioning retains target-side authorization.
+Repository-synchronization policies remain independent drafts.
 
 ## Goal
 
@@ -33,7 +34,7 @@ call to the existing `sync_git()` function.
 
 ## Decisions recorded during the discussion
 
-- Discover repositories only in the **immediate subdirectories of `~/git`**;
+- Scan only the **immediate subdirectories of `~/git`** in read-only mode;
   recursive discovery is not part of the proposal.
 - Represent declarations per **device → user → repository**, so each machine
   and user maintains independent declarations instead of editing one global
@@ -42,13 +43,14 @@ call to the existing `sync_git()` function.
   `devices/<device>/users/<user>/repositories/<repository>/_.json`, following
   the recursive entity layout in `TODO/config-entity-layout.md`. The repository
   name comes from the path and is not duplicated in a `name` field.
-- Use read-only scans to propose repositories, but **never create declarations
-  automatically**. Every enrollment or re-enrollment requires an explicit,
-  confirmed, non-dry-run user operation.
-- Use Git history for audit and manual restoration. Declaration deletion removes
-  only the declaration, not the underlying repository, and creates no
-  suppression marker; later explicit re-enrollment is allowed. Repository
-  rename policy remains open.
+- Use read-only scans to propose repositories. The UI requires explicit,
+  confirmed, non-dry-run enrollment or re-enrollment, but this is a workflow
+  convention: any manually created valid declaration commit is also accepted.
+- Make the newest integrated commit authoritative for declaration additions and
+  deletions. Deletion removes only the declaration, not the underlying
+  repository, and creates no marker; a later valid commit may recreate it.
+  UI re-enrollment is a convention, not a Git invariant. Repository rename
+  policy remains open.
 - Use the repository **directory name as its identity**. The developer
   accepted the resulting homonym risk; no origin URL or dedicated repository
   UUID will be used for matching in this proposal.
@@ -61,8 +63,10 @@ call to the existing `sync_git()` function.
 - Automatically provision missing remote repositories using the
   **source → target SSH direction** only after the target owner has explicitly
   enrolled and committed the target declaration. `receive-...` initializes only
-  `~/git/<repository>` and never writes a declaration. Safeguards around path
-  probing, overwriting, authorization, and recovery remain to be approved.
+  `~/git/<repository>` and never writes a declaration. This target-first rule is
+  an out-of-Git operational safeguard, not a configuration ownership invariant.
+  Safeguards around probing, overwriting, authorization, and recovery remain to
+  be approved.
 
 ## Why the existing high-level sync cannot be reused unchanged
 
@@ -112,63 +116,59 @@ stored in the declaration. The local and remote repository path is inferred as
 Identifiers must follow the strict syntax in `TODO/config-entity-layout.md`,
 not the current lossy filename sanitization.
 
-Normal declaration writes follow the reviewed ownership rules:
+Any local user may author a valid declaration commit touching any tree, and
+manual synchronization propagates it without remote configuration
+re-approval. The UI convention is that a user enrolls their own declarations,
+but this is not enforced by Git. Out-of-Git actions still require separate
+target-side authorization.
 
-- a user writes only that user's declaration directory;
-- peers read declarations but never edit them directly;
-- local lifecycle cascades are committed to Git; remote steps are best-effort
-  and require the remote owner's explicit confirmation when reachable, with
-  offline or refused steps left for manual reconciliation;
-- one entity directory per repository avoids a shared JSON list.
-
-Because declarations are created only by explicit enrollment, they record that
-a user approved management at a point in time, **not** a reliable current
-inventory. Their absence does not prove remote absence, and their presence does
-not prove that the repository still exists or that synchronization is
-authorized.
+Declarations in the newest integrated commit describe the desired managed
+state, **not** proof of enrollment, a reliable current inventory, or
+authorization to synchronize. Their absence does not prove remote absence,
+and their presence does not prove that the repository still exists. A later
+valid commit may delete or recreate them.
 
 ## Discovery and enrollment flow
 
-The proposed flow is:
+The UI workflow is:
 
 1. Scan only immediate child directories of the current user's `$HOME/git` in
    read-only mode.
 2. Identify actual Git repositories and define how worktrees, submodules,
    bare repositories, symlinks, unreadable directories, and invalid names are
    handled. Do not use `is_git_repo()` as the validator.
-3. Present candidates and relevant Git history to the user without writing
-   declarations. Scans and read-only startup must not create or remove any
-   declaration.
-4. Let the user explicitly select enrollment or re-enrollment and confirm the
-   operation. Automatic discovery never grants this authorization.
+3. Present candidates and relevant Git history without writing declarations.
+   Scans, read-only startup, and dry-run never create or remove declarations.
+4. Ask for explicit UI confirmation before enrollment or re-enrollment. This is
+   an application convention, not proof required by Git.
 5. Write the selected declaration at
    `devices/<device>/users/<user>/repositories/<repository>/_.json` and commit
-   it. Dry-run must not write declarations, remotes, refs, or repositories.
-6. Never remove declarations automatically during a scan.
+   it. A manually created valid declaration commit is also accepted.
+6. After all devices are found, run manual synchronization. The newest
+   integrated commit propagates without remote configuration re-approval, and
+   the program reloads from HEAD only after complete success.
 
-Declaration deletion removes the local declaration from both `git/` and `tmp/`
-and commits the deletion. Remote requests are best-effort and require the
-remote owner's explicit confirmation when reachable. Offline or refused steps
-require a manual runbook comparing actual trees and Git history; an unattempted
-or refused request may leave no durable request record after restart.
+The newest integrated commit is authoritative for declaration deletion as well
+as addition. Deletion commits remove only the declaration, never the underlying
+`~/git/<repository>` data, and create no marker. A later valid commit may
+recreate the declaration; the UI offers explicit re-enrollment as a convention.
 
-Recovery is forward-only: create a revert commit or write restored content
-through the current helpers and create a new commit. The newest commit is the
-candidate state and must be validated. Declarations return only through
-explicit re-enrollment; unsupported legacy paths are not restored verbatim.
-
-Deletion does not remove the underlying `~/git/<repository>` data and creates
-no suppression marker. A later explicit, confirmed re-enrollment may recreate
-the declaration. Device rename commits local declaration-path migration and
-uses best-effort remote requests. User names are immutable. Repository rename,
-managed-remote cleanup, and the exact enrollment user experience remain open.
+Recovery is forward-only through a revert or restored-content commit, followed
+by validation of the newest integrated tree. UI re-enrollment is the declared
+recovery convention, but manually created valid commits are accepted. Unsupported
+legacy paths are not restored verbatim. Device rename follows the same UI
+convention of committing path migration; user names are immutable in the UI.
+Repository rename, out-of-Git managed-remote cleanup, and enrollment UX remain
+open.
 
 ## Authorization and target selection
 
-Detection, declaration, and authorization must be distinct states. A future
-specification must define who may read, publish, provision, and change
-`updateInstead` for each repository/target; a declaration alone must not
-silently grant all of these permissions.
+Detection, declaration, UI enrollment, and out-of-Git authorization are
+distinct. A declaration in the newest commit describes desired configuration,
+not proof of UI enrollment or permission. A future specification must define
+who may read, publish, provision, and change `updateInstead` for each
+repository/target; a manually created valid configuration commit grants none
+of these permissions.
 
 For a local declaration `(device A, user alice, repository blog)`, the
 selected user rule limits candidates to **alice** on other devices. Different
@@ -182,11 +182,16 @@ user only on the selected device while other devices retain their own user
 sets. The same-username filter and automatic provisioning target set must be
 applied explicitly.
 
-Other open authorization cases include already-declared homonyms, explicit
-re-enrollment after deletion, and unenrollment. Read-only discovery must not
-become authorization to enroll, recreate, publish, or provision.
+Other open authorization cases include already-declared homonyms, UI
+re-enrollment after deletion, and unenrollment. Read-only discovery and manual
+configuration commits must not become out-of-Git authorization to enroll,
+recreate, publish, or provision.
 
 ## Automatic provisioning — proposed safeguards
+
+These are out-of-Git operational safeguards enforced by the target-side command,
+not configuration ownership invariants. A valid configuration commit alone never
+authorizes repository creation.
 
 The discussion selected automatic, guarded provisioning over manual-only
 creation. The following safeguards are proposals requiring approval:
@@ -308,12 +313,11 @@ Proposed rules requiring confirmation:
 - Never update or remove `origin` or another personal remote on a name
   collision.
 - Reconcile managed remotes on device rename/removal in every enrolled user
-  repository, following `TODO/config-entity-layout.md`. Device rename commits
-  local declaration-path migration and uses best-effort remote requests.
-  Removal cleans managed remotes after the target owner's confirmation when
-  reachable; offline or refused cleanup requires forward-only manual
-  reconciliation using actual trees and Git history. No suppression markers are
-  created.
+  repository. Declaration changes are commits propagated by manual
+  synchronization without remote configuration re-approval. Out-of-Git remote
+  cleanup requires the target owner's confirmation when reachable; offline or
+  refused cleanup uses a forward-only manual runbook over actual trees and Git
+  history. No suppression markers are created.
 - Keep direct per-`user@device` URLs where needed for independent
   authentication prompts, as the current configuration sync does.
 
@@ -330,17 +334,19 @@ Proposed rules requiring confirmation:
   create directories, initialize Git, and write settings/user state. The
   implementation must either add a read-only startup path or narrow the
   dry-run guarantee explicitly to the new user-repository operations.
-- Configuration-specific confirmation, `tmp/` purging, and device reload must
-  remain attached only to the configuration repository sync.
+- Configuration reload occurs only after complete manual synchronization; no
+  `tmp/` purging exists. Out-of-Git actions and their confirmations are logged
+  separately.
 
 ## Suggested implementation shape
 
 A future approved implementation will likely need:
 
-1. a configuration module for repository declarations, explicit enrollment and
-   re-enrollment, forward-only Git recovery, and validation;
+1. a configuration module for repository declarations, UI enrollment
+   conventions, forward-only Git recovery, and validation without ownership
+   enforcement;
 2. a read-only scanner for immediate children of `~/git`;
-3. generic remote URL, naming, and ownership helpers;
+3. generic remote URL, naming, and out-of-Git authorization helpers;
 4. a branch/refspec planner separated from configuration-repository sync;
 5. an orchestrator for declarations, authorization, user repositories, scopes,
    snapshots, and logging;
@@ -348,15 +354,17 @@ A future approved implementation will likely need:
 7. a target-side `receive-...` provisioning command with atomic destination
    claiming and recovery, invoked only after the target declaration is
    committed and never writing declarations;
-8. best-effort managed-remote cleanup on device removal/rename, with local
-   declaration-path migration and manual reconciliation;
+8. out-of-Git managed-remote cleanup on device removal/rename, with target
+   confirmation, commit-propagated declaration migration, and manual
+   reconciliation;
 9. updates to `docs/storage.md`, `README.md`, and module documentation for the
-   approved layout and ownership rules;
+   approved layout, synchronization, and UI conventions;
 10. documentation and tests for each behavior rule.
 
-A low-risk implementation order is declarations first, remote management and
-fetch-only second, fast-forward mirroring third, and automatic provisioning
-last. This order is a recommendation, not authorization to start.
+A low-risk implementation order is foundations and manual configuration
+synchronization first, declarations second, remote management and fetch-only
+third, fast-forward mirroring fourth, and automatic provisioning last. This
+order is a recommendation, not authorization to start.
 
 ## Test plan
 
@@ -365,21 +373,23 @@ At minimum, cover:
 - immediate-child discovery, non-repositories, nested repositories, symlinks,
   worktrees, submodules, bare repositories, invalid names, and unreadable
   paths;
-- declaration ownership, read-only scans, strict identifier validation,
-  path-derived names, and deterministic ordering;
+- read-only scans, strict identifier validation, path-derived names,
+  deterministic ordering, and acceptance of a valid declaration commit from any
+  local user;
 - proof that scans, read-only startup, and dry-run never write declarations,
-  with explicit confirmed enrollment and re-enrollment as the only write path;
-- local declaration deletion from both `git/` and `tmp/` without deleting the
-  underlying repository; second-replica pull-diff `tmp/` purging with
-  identity-conflict fallback, and proof that deleted declarations do not
-  resurrect;
-- forward-only revert or restored-content commits with newest-commit
-  validation, declaration restoration only through re-enrollment, and no
-  verbatim unsupported legacy restoration;
-- device-rename local path migration and best-effort remote requests; remote
-  deletion requires the owner's confirmation when reachable, while offline or
-  refused steps use a post-restart runbook over actual trees and Git history,
-  without guaranteed request records, automatic rollback, or retry journals;
+  while UI enrollment remains explicit and manual valid commits are accepted;
+- newest-integrated-commit authority for declaration addition, deletion, and
+  later recreation, with no `tmp/`, pending state, or markers and no deletion of
+  the underlying repository;
+- manual synchronization with fast-forward, divergence stop before push,
+  non-force failure marked incomplete, and HEAD reload without remote
+  configuration re-approval;
+- forward-only revert or restored-content commits with newest-commit validation,
+  UI re-enrollment as a convention rather than a Git invariant, acceptance of
+  manual valid commits, and no verbatim unsupported legacy restoration;
+- out-of-Git actions with target confirmation, plus offline/refused post-restart
+  runbooks over actual trees and Git history without guaranteed request records
+  or automatic rollback;
 - same-user target selection, the repository scope matrix, and prevention of
   cross-user creation;
 - preservation of `origin` and personal remotes, name collisions, stable
@@ -397,8 +407,8 @@ At minimum, cover:
   never writes declarations, initialization-failure reconciliation, concurrent
   destination creation, existing-but-undeclared paths, declared homonyms, and
   proof that provisioning never overwrites an existing directory;
-- intentional deletion versus stale declarations and explicit re-enrollment
-  through forward-only Git recovery;
+- newest-commit deletion versus stale declarations, later valid recreation, and
+  UI re-enrollment convention through forward-only recovery;
 - partial failure isolation, idempotence, authentication failures, both SSH
   directions, and dry-run comparisons of working trees, indexes, refs, and
   `.git/config`;
@@ -407,9 +417,10 @@ At minimum, cover:
 
 ## Open questions before implementation
 
-1. What distinct detected/declared/read-authorized/publish-authorized/
-   provisioning-authorized/`updateInstead`-authorized states are required,
-   and how are they granted and revoked?
+1. What distinct detected/declared/UI-enrolled/read-authorized/publish-authorized/
+   provisioning-authorized/`updateInstead`-authorized states are required for
+   out-of-Git actions, and how are they granted and revoked? Configuration
+   commits themselves carry no ownership proof.
 2. What exact safety envelope is approved: no force, no branch deletion, no
    tags, fast-forward only, and whole-target skip on any branch error?
 3. How are all branches integrated locally and remotely, including one-sided
@@ -426,13 +437,13 @@ At minimum, cover:
    are target-first enrollment, declaration-free `receive-...` behavior, and
    initialization-failure reconciliation enforced?
 8. What additional declaration schema, manual stale-declaration removal policy,
-   explicit enrollment/re-enrollment user experience, and forward-only
-   restoration and manual-reconciliation runbooks are required? Identifier
-   syntax follows `TODO/config-entity-layout.md`.
-9. How do Git-minimal device cascades/rename, best-effort remote confirmations
-   and refusals, and immutable user names interact with read-only scans,
-   explicit enrollment, targets, managed-remote markers, manual reconciliation,
-   and repository rename?
+   UI enrollment/re-enrollment conventions, manual-commit acceptance tests, and
+   forward-only restoration and manual-reconciliation runbooks are required?
+   Identifier syntax follows `TODO/config-entity-layout.md`.
+9. How do commit-authoritative device cascades/rename and manual synchronization
+   interact with read-only scans, UI enrollment conventions, manual valid
+   commits, out-of-Git confirmations and refusals, targets, managed-remote
+   markers, manual reconciliation, and repository rename?
 10. What remote naming and stable host-key managed-marker scheme prevents every
     collision?
 11. Should dry-run cover existing startup effects? No exception to the default
@@ -443,9 +454,9 @@ At minimum, cover:
 ## References
 
 - `TODO/README.md` — TODO handoff and implementation-PR deletion rule
-- `TODO/config-entity-layout.md` — reviewed entity layout, identifiers,
-  ownership, Git-minimal lifecycle, and proxy rules
-- `docs/storage.md` — write ownership, conflict avoidance, lists as directories
+- `TODO/config-entity-layout.md` — commit-authoritative state, entity layout,
+  identifiers, manual synchronization, and UI conventions
+- `docs/storage.md` — current storage rules to replace
 - `docs/contributing.md` — English documentation and compatibility policy
 - `src/config/loading.rs` — configuration repository initialization/loading
 - `src/config/users.rs` — current user-file naming and lossy sanitization
