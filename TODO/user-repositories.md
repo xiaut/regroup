@@ -148,10 +148,19 @@ The UI workflow is:
 5. Write the selected declaration at
    `devices/<device>/users/<user>/repositories/<repository>/_.json` and commit
    it. A manually created valid declaration commit is also accepted.
-6. After all devices are found, run manual synchronization. The newest
-   integrated commit propagates without remote configuration re-approval or a
-   responsibility recheck, and the program reloads from HEAD only after complete
-   success.
+6. Run manual synchronization for the chosen scope. Targeted synchronization
+   reloads only after successful fetch, integration, validation, and push;
+   failures return an error and keep the previous HEAD, while divergent or
+   invalid targets are not integrated or pushed. Mass synchronization loads
+   every validated successful integration with warnings, without remote
+   configuration re-approval, a responsibility recheck, or a global-convergence
+   claim.
+
+For both scopes, each candidate cumulative tree is validated before HEAD
+advances. A failed, divergent, or invalid candidate leaves HEAD at the last
+valid cumulative commit and is not pushed. Mass synchronization continues other
+candidates from that commit with warnings; only the last valid cumulative HEAD
+is loaded and pushed.
 
 The newest integrated commit is authoritative for declaration deletion as well
 as addition. Deletion commits remove only the declaration, never the underlying
@@ -339,9 +348,10 @@ Proposed rules requiring confirmation:
   create directories, initialize Git, and write settings/user state. The
   implementation must either add a read-only startup path or narrow the
   dry-run guarantee explicitly to the new user-repository operations.
-- Configuration reload occurs only after complete manual synchronization; no
-  `tmp/` purging exists. Out-of-Git actions and their confirmations are logged
-  separately.
+- Configuration reload follows each successful targeted synchronization. Mass
+  synchronization reloads successful integrated results with warnings and never
+  claims global convergence; no `tmp/` purging exists. Out-of-Git actions and
+  their confirmations are logged separately.
 
 ## Suggested implementation shape
 
@@ -387,9 +397,13 @@ At minimum, cover:
 - newest-integrated-commit authority for declaration addition, deletion, and
   later recreation, with no `tmp/`, pending state, or markers and no deletion of
   the underlying repository;
-- manual synchronization with fast-forward, divergence stop before push,
-  non-force failure marked incomplete, and HEAD reload without remote
-  configuration re-approval;
+- valid single-`user@device` synchronization with targeted errors preserving the
+  previous HEAD; candidate validation before every HEAD advance; mass
+  fetch/push failures loading validated results with warnings; divergence and
+  invalid candidates isolated without advancing HEAD while other targets load;
+  non-force push and reload only of the last valid cumulative HEAD, without
+  remote configuration re-approval, a responsibility recheck, or a global
+  convergence claim;
 - forward-only revert or restored-content commits with newest-commit validation,
   program re-enrollment rules for its own edits only, acceptance of manual valid
   commits without a synchronization responsibility recheck, and no verbatim
